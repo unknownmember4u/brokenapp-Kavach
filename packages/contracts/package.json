@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@kavach/shared-types": "workspace:*",
-    "@kavach/validation": "workspace:*"
+    "@kavach/validation": "workspace:*",
+    "zod": "4.6.7"
   }
 }

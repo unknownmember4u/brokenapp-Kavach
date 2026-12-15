@@ -16,6 +16,7 @@ describe("@kavach/validation", () => {
     const parsed = locationRecordInputSchema.safeParse({
       id: generateUuidV7(),
       deviceId,
+      clientSeq: 1,
       latitude: 28.6139,
       longitude: 77.209,
       accuracy: 8.4,

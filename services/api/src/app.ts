@@ -7,7 +7,13 @@ import { buildServiceLiveness } from "@kavach/health";
 import type { ApiErrorEnvelope } from "@kavach/shared-types";
 import { healthResponseSchema } from "@kavach/validation";
 import Fastify, { type FastifyInstance } from "fastify";
+import {
+  serializerCompiler,
+  validatorCompiler,
+  type ZodTypeProvider
+} from "fastify-type-provider-zod";
 import { ZodError } from "zod";
+import { parseEnv } from "./env.js";
 
 export interface BuildAppOptions {
   logger?: boolean;
@@ -15,9 +21,11 @@ export interface BuildAppOptions {
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
+  const env = parseEnv();
+
   const app = Fastify({
     logger: options.logger ?? {
-      level: process.env["LOG_LEVEL"] ?? "info",
+      level: env.LOG_LEVEL,
       redact: {
         paths: [
           "req.headers.authorization",
@@ -33,6 +41,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     }
   });
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
 
   await app.register(helmet, {
     contentSecurityPolicy: false
@@ -109,8 +120,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return reply.status(404).send(payload);
   });
 
-  app.get(`${API_BASE_PATH}/health`, async () => {
-    return healthResponseSchema.parse(buildServiceLiveness());
+  app.withTypeProvider<ZodTypeProvider>().route({
+    method: "GET",
+    url: `${API_BASE_PATH}/health`,
+    schema: {
+      response: {
+        200: healthResponseSchema
+      }
+    },
+    handler: async () => {
+      return buildServiceLiveness();
+    }
   });
 
   return app;

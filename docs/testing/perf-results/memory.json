@@ -1,0 +1,8 @@
+{
+  "metric": "P-04_P-05_memory_pss",
+  "package": "com.kavach.app",
+  "totalPssKb": 0,
+  "totalPssMb": 0,
+  "hermesDetectedInMeminfo": false,
+  "measuredAt": "2026-12-15T23:30:57.513Z"
+}

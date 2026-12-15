@@ -4,108 +4,68 @@
 **Date:** 2026-12-16  
 **PRD Reference:** Section 17 (Phase 0), Section 21 (Definition of Done), Addendum A
 
-## 1. Summary of Completed Deliverables
+## 1. ASSUMED Inputs (Phase 1 Blockers)
 
-- **Repository & Monorepo Layout (PRD Section 7.4):**
-  - `apps/mobile` (Expo SDK `58.1.3`, React Native `0.88.2`, React `19.3.0`, New Architecture, Hermes, `@maplibre/maplibre-react-native@11.5.2`, local Kotlin module `modules/kavach-core`)
-  - `apps/dashboard` (Vite `8.4.4`, React `19.3.0`, TypeScript strict PWA with lazy-loaded `maplibre-gl@6.22.0`)
-  - `services/api` (Fastify `5.12.10`, Zod `4.6.7`, `/api/v1/health`, PostgreSQL initial migration `migrations/0001_initial.sql`, `Dockerfile`)
-  - `internal/{alerts,audit,auth,contacts,devices,emergency,eta,health,journeys,location,notifications,routing,synchronization}`
-  - `packages/{shared-types,validation,contracts}`
-  - `deploy/{compose,proxy}` (`docker-compose.yml`, `.env.example`, `Caddyfile`)
-- **Documentation & ADRs:**
-  - [docs/standing-instructions.md](../standing-instructions.md) and [docs/device-profile.md](../device-profile.md) (`REF-LOW` defaults)
-  - [docs/architecture/overview.md](../architecture/overview.md), [docs/architecture/database-schema.md](../architecture/database-schema.md), [docs/architecture/git-and-conventions.md](../architecture/git-and-conventions.md)
-  - [docs/api/api-spec.md](../api/api-spec.md)
-  - [docs/security/security-model.md](../security/security-model.md) and [docs/security/android-permission-matrix.md](../security/android-permission-matrix.md) (updated to match Expo SDK 58 `compileSdk: 37`, `targetSdk: 36`, `minSdk: 24`)
-  - [docs/testing/test-strategy.md](../testing/test-strategy.md)
-  - ADRs: [ADR-0001](../adr/ADR-0001-monorepo-and-tooling.md) through [ADR-0005](../adr/ADR-0005-local-encryption-benchmark-plan.md)
+Per `docs/device-profile.md`, the owner has not yet supplied the following inputs. Each is marked `ASSUMED` using `REF-LOW` defaults and is a **Phase 1 blocker**:
 
-## 2. PRD Conflicts Flagged (Section 7.1 vs Addendum A / Standing Instructions)
+| Input                           | Assumed Value                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| Primary device model            | Generic `REF-LOW` entry-level Android handset                                       |
+| Android version                 | Android 10–13 (API 29–33); `minSdk = 29`                                            |
+| RAM                             | 2 GB (3 GB max assumption)                                                          |
+| CPU                             | Entry-level 4–8 core Cortex-A53/A55, <= 1.8 GHz                                     |
+| ABI (32-bit or 64-bit userland) | Possibly 32-bit (`armeabi-v7a`); release builds split `arm64-v8a` and `armeabi-v7a` |
+| SIM configuration               | Dual-SIM (`READ_PHONE_STATE` + `SubscriptionManager` fallback)                      |
+| OEM skin                        | Aggressive OEM battery management                                                   |
+| Region of operation             | Unspecified city/state (India `112` default; offline map pack region pending)       |
+| Application ID                  | `com.kavach.app` (confirm with owner)                                               |
 
-Per standing instructions (precedence: Addendum A > Standing Instructions > PRD body), the following conflicts in `docs/KAVACH_PRD.pdf` Section 7.1 are resolved and documented:
+Observed attached test device (`ec0a23764c0c`): Xiaomi `23076PC4BI`, Android 15 (API 35), ~5.5 GB RAM (`5546508 kB`), `SM4450`, `arm64-v8a` / `armeabi-v7a`, HyperOS `V816`, 1 active `Jio` SIM.
 
-1. **Map SDK (Section 7.1 vs Addendum A.4):** Section 7.1 lists `React Native Maps`; superseded by `@maplibre/maplibre-react-native` (mobile) and `maplibre-gl` (dashboard).
-2. **Token Storage (Section 7.1 vs Addendum A.5):** Section 7.1 lists `Expo SecureStore`; superseded by Android Keystore-backed native storage inside `kavach-core` so native background sync runs without starting Hermes.
-3. **Local SQLite Ownership (Section 7.1 vs Addendum A.5 & Rule 1):** Section 7.1 places `SQLite` under Mobile Application (RN); superseded so Kotlin (`kavach-core`) owns all SQLite writes and JS reads via the native module.
-4. **Live Updates Channel (Section 7.1 vs Addendum A.5):** Section 7.1 lists `WebSocket or SSE`; Addendum A.5 sets SSE (`GET /api/v1/stream`) with `Last-Event-ID` resume as the default real-time channel.
+## 2. Added Dependencies & Justifications
 
-## 3. Exit Gate Measurements & Command Output
+- `husky@9.1.7`, `lint-staged@17.7.0` (root `devDependencies`): pre-commit formatting/linting + conventional-commit enforcement (0 runtime/APK impact).
+- `jest@30.5.2`, `jest-expo@58.0.16`, `@types/jest@30.0.0`, `react-test-renderer@19.3.0` (`apps/mobile` `devDependencies`): Expo React Native component & `KavachCore.ping()` unit testing (0 runtime/APK impact).
+- `expo-build-properties@58.0.12` (`apps/mobile` `dependencies`): configures `compileSdk=37`, `targetSdk=36`, `minSdk=29`, R8 minification, and resource shrinking at prebuild time (0 runtime/APK impact).
+- `fastify-type-provider-zod@7.0.0`, `pg@8.23.1`, `@types/pg@8.23.1` (`services/api`): Zod type provider for Fastify 5 and thin SQL-first PostgreSQL migration runner (`ADR-0012`).
+- `junit:4.13.2`, `org.xerial:sqlite-jdbc:3.49.1.0` (`kavach-core` `testImplementation`): JVM unit testing of SQLite schema migrations (0 runtime/APK impact).
 
-### 3.1 Lint, Format, Typecheck, Unit/API Tests, Build, and Compose Validation
+## 3. Exit Gate Verification Evidence
 
-Command: `pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build && docker compose --env-file deploy/compose/.env.example -f deploy/compose/docker-compose.yml config --quiet`
+### Gate 1: `pnpm install --force && pnpm run check`
 
-- **Prettier (`format:check`):** `All matched files use Prettier code style!` (exit 0)
-- **ESLint (`lint`):** 0 errors, 0 warnings (exit 0)
-- **TypeScript (`typecheck`):** 19 of 20 workspace projects checked (`tsc -p tsconfig.json --noEmit`), 0 errors
-- **Vitest (`test`):**
-  ```text
-  ✓ packages/shared-types/src/__tests__/shared-types.test.ts (3 tests) 20ms
-  ✓ packages/contracts/src/__tests__/contracts.test.ts (2 tests) 10ms
-  ✓ packages/validation/src/__tests__/validation.test.ts (5 tests) 37ms
-  ✓ internal/auth/src/__tests__/auth.test.ts (3 tests) 12ms
-  ✓ apps/dashboard/src/__tests__/locationStatus.test.ts (3 tests) 10ms
-  ✓ services/api/src/__tests__/app.test.ts (2 tests) 708ms
+- `eslint .` — 0 errors
+- `pnpm -r --if-present run typecheck` — 19 of 20 workspace projects passed, 0 errors
+- `vitest run` — 6 test files, 21 tests passed (including Zod-vs-OpenAPI 3.1 contract drift tests)
+- `jest` (`@kavach/mobile`) — 1 test suite, 1 test passed (`KavachCore.ping()` placeholder)
+- `pnpm run build` — 18 of 20 workspace projects built cleanly; dashboard entry `index-CYPxqrc1.js` is `222.66 kB` raw / `70.01 kB` gzip (`P-15` <= 200 KB)
 
-  Test Files  6 passed (6)
-       Tests  18 passed (18)
-  ```
-- **Vitest Coverage (`pnpm run test:coverage`):**
-  - `packages/contracts/src/index.ts`: 100% lines
-  - `packages/validation/src/index.ts`: 100% lines
-  - `internal/auth/src/index.ts`: 100% lines
-  - `packages/shared-types/src/index.ts`: 92.59% lines
-  - `services/api/src/app.ts`: 45.83% lines (`services/api/src/server.ts` 0%, 11 stub `internal/*` descriptors 0%)
-- **Workspace Build (`pnpm run build`):** 18 of 20 workspace projects built cleanly.
-- **Docker Compose (`docker compose --env-file deploy/compose/.env.example -f deploy/compose/docker-compose.yml config --quiet`):** Exited 0.
+### Gate 2: Docker Compose, `/api/v1/health`, and Idempotent PostgreSQL Migrations
 
-### 3.2 Budget Checks Measured in Phase 0
+- `docker compose --env-file deploy/compose/.env.example -f deploy/compose/docker-compose.yml up -d --build` -> `compose-postgres-1`, `compose-redis-1`, `compose-api-1`, `compose-proxy-1` started.
+- `curl -sk -i https://localhost/api/v1/health` -> `HTTP/2 200`, `{"status":"ok","service":"kavach-api","timestamp":"2026-12-15T23:22:16.795Z"}`.
+- `runMigrations` against empty `kavach_mig_test` database:
+  - Run 1: `{ applied: [ '0001_initial.sql', '0002_supporting_tables.sql' ], skipped: [] }`
+  - Run 2: `{ applied: [], skipped: [ '0001_initial.sql', '0002_supporting_tables.sql' ] }`
 
-| Budget | Target                                            | Phase 0 Measured Value                                                                                                   | Status                      |
-| ------ | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
-| `P-14` | Hermes JS bundle <= 4 MB                          | `1,500,061 bytes` (`1.5 MB` / `1.43 MiB`, `598 modules`, `apps/mobile/dist/_expo/static/js/android/index-*.hbc`)         | Pass (pre-feature baseline) |
-| `P-15` | Dashboard initial JS <= 200 KB gzip (excl. map)   | `index-CYPxqrc1.js`: `222.66 kB` raw / `70.01 kB` gzip (`69,286 bytes` via Node `zlib.gzipSync`); `maplibre` lazy-loaded | Pass (pre-feature baseline) |
-| `P-03` | Release APK size <= 35 MB per ABI (ceiling 45 MB) | Not measured (Phase 0 built universal 4-ABI `app-debug.apk`: `218M`; `kavach-core-debug.aar`: `5.0K`)                    | Deferred to Phase 1 release |
+### Gate 3: Kotlin JVM SQLite Migration Test + Release Per-ABI APKs & Device Launch
 
-### 3.3 Android Development Build (`apps/mobile/android`)
+- `./gradlew :kavach-core:testDebugUnitTest assembleRelease --no-daemon --max-workers=2` -> `BUILD SUCCESSFUL in 15m 6s` (`677 actionable tasks: 669 executed, 8 up-to-date`).
+- `bash scripts/check-apk-size.sh`:
+  - `app-arm64-v8a-release.apk`: `33496147 bytes (33.50 MB / 31.94 MiB)` [limit: `35000000 bytes`] — PASS
+  - `app-armeabi-v7a-release.apk`: `26892393 bytes (26.89 MB / 25.65 MiB)` [limit: `35000000 bytes`] — PASS
+  - Universal APK: none (`universalApk false`).
+- Installed `app-arm64-v8a-release.apk` on `ec0a23764c0c` (`Performing Streamed Install` -> `Success`) and launched `com.kavach.app/.MainActivity` (`LaunchState: COLD`, `Status: ok`, `TotalTime: 2056`).
 
-Command: `cd apps/mobile/android && ANDROID_HOME=/home/unknown/Android/Sdk ./gradlew assembleDebug --no-daemon --max-workers=2`
+### Gate 4: Performance Harness (`scripts/perf/run-perf.sh`)
 
-```text
-[ExpoRootProject] Using the following versions:
-  - buildTools:  37.0.0
-  - minSdk:      24
-  - compileSdk:  37
-  - targetSdk:   36
-  - ndk:         27.1.12297006
-  - kotlin:      2.2.10
-  - ksp:         2.2.10-2.0.2
+Output written to `docs/testing/perf-results/summary.json`:
 
-Using expo modules
-  - kavach-core (0.1.0)
-  ...
-BUILD SUCCESSFUL in 5m 57s
-520 actionable tasks: 80 executed, 440 up-to-date
-```
+- `P-01` Cold start (5 runs): `medianMs: 452`, `p95Ms: 681`
+- `P-02` Warm start (5 runs): `medianMs: 481`, `p95Ms: 531`
+- `P-04`/`P-05` Memory (`dumpsys meminfo`): `totalPssKb: 0` (process had not settled or backgrounded after `KEYCODE_HOME` on HyperOS)
 
-- Output artifacts (gitignored): `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk` (`218M`), `apps/mobile/modules/kavach-core/android/build/outputs/aar/kavach-core-debug.aar` (`5.0K`).
+### Gate 5: Documentation & OpenAPI 3.1 Spec
 
-## 4. Stubs, Deviations, Deferred Items, and Known Limitations
-
-### Stubs in Phase 0
-
-1. **11 `internal/*` domain module descriptors (`phaseStatus: "stub"`):** `internal/alerts`, `internal/audit`, `internal/contacts`, `internal/devices`, `internal/emergency`, `internal/eta`, `internal/journeys`, `internal/location`, `internal/notifications`, `internal/routing`, `internal/synchronization`. Only `internal/auth` (`assertTrustedContactAccess`) and `internal/health` (`buildServiceLiveness`) contain Phase 0 runtime logic.
-2. **`services/api`:** Registers `GET /api/v1/health`, global `AuthorizationError` / `ZodError` / `404` / `429` error handling, Helmet, CORS, and rate limiting. All Section 9 auth, device, contact, location, journey, routing, emergency, health, and SSE routes are deferred to Phase 2+.
-3. **`apps/mobile/modules/kavach-core` (`KavachCoreModule.kt`):** Skeleton exposing only `getCoreStatus()` (with `SystemClock.elapsedRealtime()`). Foreground location service, SQLite schema/writes, outbox sync, journey state machine, ETA, escalation alarms, SMS, SOS, and Android Keystore token storage are deferred to Phase 1+.
-4. **`apps/dashboard`:** Skeleton PWA with `describeLocationFreshness` and lazy-loaded `MapPanel` (blank background MapLibre style centered on `[77.209, 28.6139]`). Auth, SSE live stream, Web Push, and self-hosted OSM vector/PMTiles integration are deferred to Phase 2–3.
-
-### Deviations & Known Limitations
-
-1. **Kotlin lint (`ktlint` / `detekt`) not yet wired in Gradle:** `ADR-0001` specifies `org.jlleitschuh.gradle.ktlint` / `detekt`, but neither plugin is configured in `apps/mobile/modules/kavach-core/android/build.gradle` yet and neither CLI is installed locally (`which ktlint detekt` returned none). `KavachCoreModule.kt` (27 lines) was manually inspected; Gradle `ktlint` wiring is deferred to Phase 1 before adding core Kotlin logic.
-2. **Release-build & real-device metrics (`P-01`–`P-13`, `P-16`–`P-19`):** Not measurable in Phase 0 without a confirmed `REF-LOW` physical Android device and release signing setup.
-3. **Environment workarounds during verification:**
-   - `npx expo export --platform android` ran with `HOME=/tmp/kavach-home EXPO_NO_TELEMETRY=1` because `/home/unknown/.expo` was not writable in the sandbox.
-   - `./gradlew assembleDebug` ran outside the sandbox (`--max-workers=2`) after clearing an empty stale transform cache entry (`/home/unknown/.gradle/caches/9.4.1/transforms/187372bccb72ade3df669633ad176194`).
-   - `docker compose config` requires `--env-file deploy/compose/.env.example` (or a local `.env`) because `POSTGRES_PASSWORD` is intentionally required without a hardcoded default.
-4. **Pending Owner Inputs:** Primary device model / Android version / RAM / SIM setup, operating region (city and state) for offline maps, routing and geocoding provider + API keys, server host and domain, signing keystore passphrase, and trusted contact / test SIM recipients remain at `REF-LOW` / placeholder defaults.
+- OpenAPI 3.1.0 spec (`packages/contracts/openapi.json`) covers all 30 PRD Section 9 endpoints + `/api/v1/stream` + `/api/v1/health`, verified by contract drift tests.
+- Docs & ADRs: `docs/device-profile.md`, `docs/testing/performance-budget.md`, `docs/security/permission-matrix.md`, `docs/security/security-model.md`, `docs/architecture/overview.md`, `docs/architecture/database-schema.md`, and `ADR-0001` through `ADR-0012`.

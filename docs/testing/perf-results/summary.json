@@ -1,0 +1,43 @@
+{
+  "generatedAt": "2026-12-15T23:30:57.553Z",
+  "coldStart": {
+    "metric": "P-01_cold_start_ms",
+    "package": "com.kavach.app",
+    "runs": 5,
+    "samplesMs": [418, 424, 452, 502, 681],
+    "medianMs": 452,
+    "p95Ms": 681,
+    "measuredAt": "2026-12-15T23:30:47.284Z"
+  },
+  "warmStart": {
+    "metric": "P-02_warm_start_ms",
+    "package": "com.kavach.app",
+    "runs": 5,
+    "samplesMs": [453, 461, 481, 510, 531],
+    "medianMs": 481,
+    "p95Ms": 531,
+    "measuredAt": "2026-12-15T23:30:56.510Z"
+  },
+  "memory": {
+    "metric": "P-04_P-05_memory_pss",
+    "package": "com.kavach.app",
+    "totalPssKb": 0,
+    "totalPssMb": 0,
+    "hermesDetectedInMeminfo": false,
+    "measuredAt": "2026-12-15T23:30:57.513Z"
+  },
+  "releaseApks": [
+    {
+      "file": "app-arm64-v8a-release.apk",
+      "bytes": 33496147,
+      "mb": 33.5,
+      "mib": 31.94
+    },
+    {
+      "file": "app-armeabi-v7a-release.apk",
+      "bytes": 26892393,
+      "mb": 26.89,
+      "mib": 25.65
+    }
+  ]
+}

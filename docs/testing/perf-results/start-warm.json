@@ -1,0 +1,9 @@
+{
+  "metric": "P-02_warm_start_ms",
+  "package": "com.kavach.app",
+  "runs": 5,
+  "samplesMs": [453, 461, 481, 510, 531],
+  "medianMs": 481,
+  "p95Ms": 531,
+  "measuredAt": "2026-12-15T23:30:56.510Z"
+}

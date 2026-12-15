@@ -9,13 +9,24 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
+    "prepare": "husky",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r --if-present run typecheck",
-    "test": "vitest run",
+    "test": "vitest run && pnpm --filter @kavach/mobile run test",
     "test:coverage": "vitest run --coverage",
-    "build": "pnpm --filter @kavach/shared-types --filter @kavach/validation --filter @kavach/contracts --filter \"./internal/*\" --filter @kavach/api --filter @kavach/dashboard run build"
+    "build": "pnpm --filter @kavach/shared-types --filter @kavach/validation --filter @kavach/contracts --filter \"./internal/*\" --filter @kavach/api --filter @kavach/dashboard run build",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ]
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -23,6 +34,8 @@
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
+    "husky": "9.1.7",
+    "lint-staged": "17.7.0",
     "prettier": "3.10.3",
     "tsx": "4.23.16",
     "typescript": "6.0.3",

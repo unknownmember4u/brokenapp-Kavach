@@ -1,0 +1,49 @@
+name: KAVACH CI
+
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  workspace-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run format:check
+      - run: pnpm run check
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kavach/mobile run prebuild:android
+      - name: Kotlin unit tests & debug APK
+        working-directory: apps/mobile/android
+        run: ./gradlew :kavach-core:testDebugUnitTest assembleDebug --no-daemon --max-workers=2
+      - name: Release APK size check (when release APKs are built)
+        if: env.BUILD_RELEASE == 'true'
+        run: |
+          (cd apps/mobile/android && ./gradlew assembleRelease --no-daemon --max-workers=2)
+          bash scripts/check-apk-size.sh

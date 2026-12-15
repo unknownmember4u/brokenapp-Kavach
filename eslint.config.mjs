@@ -32,7 +32,12 @@ export default tseslint.config(
     }
   },
   {
-    files: ["**/*.cjs", "apps/mobile/metro.config.js"],
+    files: [
+      "**/*.cjs",
+      "apps/mobile/metro.config.js",
+      "apps/mobile/jest.config.js",
+      "apps/mobile/plugins/**/*.js"
+    ],
     languageOptions: {
       sourceType: "commonjs",
       globals: {

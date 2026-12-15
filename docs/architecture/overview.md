@@ -1,57 +1,66 @@
 # KAVACH System Architecture Overview
 
-**PRD References:** Section 7 (Technical Architecture), Section 10 (Location Accuracy Engineering), Section 11 (Offline & Communication Failure Strategy), Addendum A (Low-End Device Performance & Map Requirements).
+**PRD References:** Section 7 (Technical Architecture), Section 10 (Location Accuracy Engineering), Section 11 (Offline & Communication Failure Strategy), Addendum A.
 
-## 1. Two-Participant Private Model
+## 1. Component Architecture
 
-KAVACH serves **one primary user** (Android device) and **one authorized trusted contact** (authenticated private PWA dashboard + SMS fallback). There is no public registration, social feed, or arbitrary third-party location access.
+```mermaid
+flowchart TB
+  subgraph Android["Primary Android Device (REF-LOW)"]
+    UI["React Native UI (Expo SDK 58, Hermes)\nThin UI & Config Only (<= 1 Hz when visible)"]
+    Core["Kotlin Native Core (kavach-core)\nLocation, SQLite Writes, Outbox, Journey SM, ETA, Alarms, SMS, SOS, Keystore"]
+    SQLite[("Local SQLite DB\nPersist-Before-Transmit")]
+    UI <-->|Expo Modules API| Core
+    Core <--> SQLite
+  end
 
-## 2. Mobile Architecture: Native Core, Thin UI (Addendum A.3)
+  subgraph Backend["Private Linux Server (Docker Compose)"]
+    Proxy["Caddy Reverse Proxy (TLS)"]
+    API["Fastify 5 Modular Monolith\n(/api/v1 + Zod + internal/*)"]
+    PG[("PostgreSQL 17\nAuthoritative Store")]
+    Redis[("Redis 7\nSSE Resume + BullMQ")]
+    Proxy --> API
+    API --> PG
+    API --> Redis
+  end
 
-```text
-+-------------------------------------------------------------------+
-|                     PRIMARY ANDROID DEVICE                        |
-|                                                                   |
-|  React Native UI (Expo SDK 58, New Architecture, Hermes)          |
-|  - Thin presentation & config editing only                        |
-|  - Subscribes to native state at <= 1 Hz ONLY when UI is visible  |
-|  - MapLibre Native (vector tiles via data sources, no RN re-render|
-|    per fix)                                                       |
-+---------------------------------+---------------------------------+
-                                  | Expo Modules API (kavach-core)
-+---------------------------------v---------------------------------+
-|                    KOTLIN NATIVE CORE (kavach-core)               |
-|  - Owns ALL SQLite writes (UI reads via module queries)           |
-|  - FusedLocationProviderClient + Foreground Service               |
-|  - Quality pipeline, movement & adaptive intervals                |
-|  - Journey state machine & multi-observation arrival geofence     |
-|  - ETA engine (online/cached/offline distance) & delay timers     |
-|  - Emergency SOS creation, AlarmManager timers, SMS queue & radio |
-|  - Background sync worker (WorkManager) + Android Keystore tokens |
-|  - Monotonic elapsedRealtime for all ages/intervals/timers        |
-+---------------------------------+---------------------------------+
-                                  | Persist-before-transmit SQLite
-                                  | (Encrypted sensitive fields /
-                                  |  bounded outbox & retention caps)
+  subgraph Contact["Trusted Contact Client"]
+    PWA["Vite + React PWA\nLazy MapLibre GL JS + Web Push"]
+  end
+
+  Core -->|HTTPS Batch Sync + UUIDv7| Proxy
+  Core -.->|Independent Cellular Fallback| SMS["SMS Radio (SmsManager)"]
+  Proxy -->|SSE /api/v1/stream + Web Push| PWA
 ```
 
-### Non-Negotiable Mobile Rules
+## 2. Emergency SOS Persist-Before-Transmit Sequence
 
-1. **JS Engine Dead Safety:** Boot recovery, alarm triggers, SMS send/delivery intents, geofence arrival, delay escalation, and background sync run in Kotlin without starting the Hermes JS runtime.
-2. **Persist Before Transmit:** Every location fix, journey transition, escalation stage, SMS, and SOS event is committed to SQLite before any network or cellular radio call.
-3. **Idempotency:** Every client-generated event uses a **UUIDv7** event ID so retries across network outages or process restarts never duplicate SOS, journey transitions, or SMS alerts.
-4. **Honest State:** Display distinguishes `ACQUIRING`, `HIGH_CONFIDENCE`, `ACCEPTABLE`, `LOW_CONFIDENCE`, `STALE`, and `UNAVAILABLE`. Offline ETA is explicitly labelled approximate. SMS/call states report exact radio/intent status (`created`, `queued`, `sending`, `sent`, `delivered`, `failed`, `acknowledged`).
+```mermaid
+sequenceDiagram
+  participant User as Primary User
+  participant Core as kavach-core (Kotlin)
+  participant DB as Local SQLite
+  participant SMS as Android SmsManager
+  participant API as Fastify /api/v1
 
-## 3. Backend Modular Monolith (`services/api` + `internal/*`)
+  User->>Core: Complete SOS Hold
+  Core->>DB: BEGIN TX -> Insert emergency_events + outbox + sms_queue (UUIDv7)
+  DB-->>Core: COMMIT (<= 1s p95, P-10)
+  par Cellular SMS Fallback
+    Core->>SMS: Hand off SMS payload (<= 3s typical, P-11)
+    SMS-->>Core: Radio/Delivery Intent Status
+    Core->>DB: Update sms_queue status honestly
+  and Internet Sync
+    Core->>API: POST /api/v1/emergency/events (Idempotency-Key: UUIDv7)
+    API-->>Core: 200 OK (canonical event)
+    Core->>DB: Mark outbox & emergency_events synced=1
+  end
+```
 
-- **Runtime:** Node.js LTS, Fastify 5, TypeScript strict, Zod validation.
-- **Persistence & Queues:** PostgreSQL (authoritative remote state), Redis (ephemeral live state, pub/sub, BullMQ notification job queue).
-- **Real-time Channel:** Server-Sent Events (`GET /api/v1/stream`) with `Last-Event-ID` resume support (Addendum A.5).
-- **Single Central Authorization Policy:** Every trusted-contact read endpoint invokes `internal/auth` (`assertTrustedContactAccess`) to verify an active, non-revoked pairing and explicit permission scope.
+## 3. Non-Negotiable Architecture Rules
 
-## 4. Trusted Contact Dashboard (`apps/dashboard`)
-
-- Vite + React + TypeScript strict installable PWA.
-- Initial JS bundle kept <= 200 KB gzip (`P-15`); MapLibre GL JS is lazy-loaded (`import("maplibre-gl")`) on the map view.
-- Consumes self-hosted OpenStreetMap vector tiles (PMTiles archive) with OpenStreetMap attribution and minimal style layers (<= 60).
-- Receives live updates via SSE + Web Push notifications for alerts/SOS, backed by independent SMS fallback from the Android device.
+1. **Native core, thin UI:** Boot recovery, alarms, SMS, geofences, and background sync run in Kotlin without starting Hermes (`P-04` <= 60 MB PSS).
+2. **No per-fix JS work:** Events cross to JS only when UI is visible, at <= 1 Hz.
+3. **Persist before transmit:** Every emergency, SMS, journey, or escalation event is committed to SQLite before any network/radio attempt.
+4. **Idempotent everything:** Client-generated UUIDv7 event IDs prevent duplicate SOS, journey completion, or SMS on retries.
+5. **Honest state & monotonic time:** `SystemClock.elapsedRealtime()` for ages/intervals/timers; wall clock only for display and server sync timestamps.

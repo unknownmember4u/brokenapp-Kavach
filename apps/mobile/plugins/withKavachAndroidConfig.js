@@ -1,0 +1,129 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  withAndroidManifest,
+  withAppBuildGradle,
+  withDangerousMod,
+  withGradleProperties
+} = require("expo/config-plugins");
+
+const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>
+`;
+
+const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="root" />
+    <exclude domain="file" />
+    <exclude domain="database" />
+    <exclude domain="sharedpref" />
+    <exclude domain="external" />
+  </cloud-backup>
+  <device-transfer>
+    <exclude domain="root" />
+    <exclude domain="file" />
+    <exclude domain="database" />
+    <exclude domain="sharedpref" />
+    <exclude domain="external" />
+  </device-transfer>
+</data-extraction-rules>
+`;
+
+const BACKUP_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+  <exclude domain="root" path="." />
+  <exclude domain="file" path="." />
+  <exclude domain="database" path="." />
+  <exclude domain="sharedpref" path="." />
+  <exclude domain="external" path="." />
+</full-backup-content>
+`;
+
+const ABI_SPLITS_BLOCK = `
+    // KAVACH per-ABI release splits (P-03; no universal APK)
+    splits {
+        abi {
+            enable true
+            reset()
+            include "arm64-v8a", "armeabi-v7a"
+            universalApk false
+        }
+    }
+`;
+
+function withKavachAndroidConfig(config) {
+  config = withAndroidManifest(config, (mod) => {
+    const app = mod.modResults.manifest.application?.[0];
+    if (app && app.$) {
+      app.$["android:allowBackup"] = "false";
+      app.$["android:usesCleartextTraffic"] = "false";
+      app.$["android:networkSecurityConfig"] = "@xml/network_security_config";
+      app.$["android:dataExtractionRules"] = "@xml/data_extraction_rules";
+      app.$["android:fullBackupContent"] = "@xml/backup_rules";
+    }
+    return mod;
+  });
+
+  config = withDangerousMod(config, [
+    "android",
+    async (mod) => {
+      const xmlDir = path.join(mod.modRequest.platformProjectRoot, "app/src/main/res/xml");
+      fs.mkdirSync(xmlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(xmlDir, "network_security_config.xml"),
+        NETWORK_SECURITY_CONFIG_XML
+      );
+      fs.writeFileSync(path.join(xmlDir, "data_extraction_rules.xml"), DATA_EXTRACTION_RULES_XML);
+      fs.writeFileSync(path.join(xmlDir, "backup_rules.xml"), BACKUP_RULES_XML);
+      return mod;
+    }
+  ]);
+
+  config = withGradleProperties(config, (mod) => {
+    const overrides = {
+      reactNativeArchitectures: "armeabi-v7a,arm64-v8a",
+      "android.enableMinifyInReleaseBuilds": "true",
+      "android.enableShrinkResourcesInReleaseBuilds": "true",
+      hermesEnabled: "true",
+      newArchEnabled: "true"
+    };
+    for (const [key, value] of Object.entries(overrides)) {
+      const existing = mod.modResults.find((item) => item.type === "property" && item.key === key);
+      if (existing) {
+        existing.value = value;
+      } else {
+        mod.modResults.push({ type: "property", key, value });
+      }
+    }
+    return mod;
+  });
+
+  config = withAppBuildGradle(config, (mod) => {
+    let contents = mod.modResults.contents;
+
+    if (!contents.includes("resConfigs")) {
+      contents = contents.replace(
+        /versionName\s+"[^"]+"/,
+        (match) => `${match}\n        resConfigs "en", "hi"`
+      );
+    }
+
+    if (!contents.includes("KAVACH per-ABI release splits")) {
+      contents = contents.replace(/android\s*\{/, `android {\n${ABI_SPLITS_BLOCK}`);
+    }
+
+    mod.modResults.contents = contents;
+    return mod;
+  });
+
+  return config;
+}
+
+module.exports = withKavachAndroidConfig;

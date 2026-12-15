@@ -3,7 +3,7 @@ WORKDIR /app
 RUN corepack enable
 
 FROM base AS deps
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY internal ./internal
 COPY services/api ./services/api
@@ -19,6 +19,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/internal ./internal
 COPY --from=build /app/services/api/dist ./services/api/dist
+COPY --from=build /app/services/api/migrations ./services/api/migrations
 COPY --from=build /app/services/api/package.json ./services/api/package.json
 USER node
 EXPOSE 3000

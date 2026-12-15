@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+MSG_FILE="$1"
+FIRST_LINE="$(head -n 1 "$MSG_FILE")"
+PATTERN='^(feat|fix|docs|chore|refactor|test|build|ci)(\([a-z0-9._/-]+\))?: .{3,100}$'
+if ! echo "$FIRST_LINE" | grep -Eq "$PATTERN"; then
+  echo "ERROR: Commit message must follow Conventional Commits: <type>(<scope>): <summary>"
+  echo "Allowed types: feat, fix, docs, chore, refactor, test, build, ci"
+  echo "Got: $FIRST_LINE"
+  exit 1
+fi
+

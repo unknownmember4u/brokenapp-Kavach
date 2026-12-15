@@ -29,6 +29,17 @@ export type NotificationChannel = "sms" | "web_push" | "sse";
 export type DeliveryStatus =
   "created" | "queued" | "sending" | "sent" | "delivered" | "failed" | "acknowledged";
 
+export type ApiErrorCode =
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "IDEMPOTENCY_CONFLICT"
+  | "RATE_LIMITED"
+  | "SERVICE_UNAVAILABLE"
+  | "INTERNAL_ERROR";
+
 export interface PermissionScope {
   liveLocation: boolean;
   journeyStatus: boolean;
@@ -39,6 +50,7 @@ export interface PermissionScope {
 export interface LocationRecord {
   id: string;
   deviceId: string;
+  clientSeq: number;
   latitude: number;
   longitude: number;
   accuracy: number;
@@ -51,6 +63,28 @@ export interface LocationRecord {
   networkStatus: NetworkStatus;
   recordedAt: string;
   receivedAt?: string;
+}
+
+export interface BatchLocationItemResult {
+  id: string;
+  clientSeq: number;
+  status: "accepted" | "duplicate" | "rejected";
+  errorCode?: ApiErrorCode;
+  message?: string;
+}
+
+export interface BatchLocationIngestResponse {
+  acceptedCount: number;
+  duplicateCount: number;
+  rejectedCount: number;
+  serverTimeMs: number;
+  results: BatchLocationItemResult[];
+}
+
+export interface PaginationMeta {
+  limit: number;
+  nextCursor: string | null;
+  hasMore: boolean;
 }
 
 export interface JourneySummary {
@@ -117,14 +151,7 @@ export type SseEventType =
 
 export interface ApiErrorEnvelope {
   error: {
-    code:
-      | "UNAUTHORIZED"
-      | "FORBIDDEN"
-      | "VALIDATION_ERROR"
-      | "NOT_FOUND"
-      | "CONFLICT"
-      | "RATE_LIMITED"
-      | "INTERNAL_ERROR";
+    code: ApiErrorCode;
     message: string;
     requestId: string;
   };

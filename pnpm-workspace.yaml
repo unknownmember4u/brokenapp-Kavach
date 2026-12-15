@@ -6,8 +6,10 @@ packages:
 
 allowBuilds:
   esbuild: true
+  "@parcel/watcher": false
 minimumReleaseAgeExclude:
   - fastify@5.12.10
   - vite@8.4.4
 nodeLinker: hoisted
 strictPeerDependencies: false
+verifyDepsBeforeRun: false

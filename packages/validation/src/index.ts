@@ -14,6 +14,41 @@ export const longitudeSchema = z.number().finite().min(-180).max(180);
 
 export const networkStatusSchema = z.enum(["online_wifi", "online_cellular", "offline", "unknown"]);
 
+export const apiErrorCodeSchema = z.enum([
+  "UNAUTHORIZED",
+  "FORBIDDEN",
+  "VALIDATION_ERROR",
+  "NOT_FOUND",
+  "CONFLICT",
+  "IDEMPOTENCY_CONFLICT",
+  "RATE_LIMITED",
+  "SERVICE_UNAVAILABLE",
+  "INTERNAL_ERROR"
+]);
+
+export const apiErrorEnvelopeSchema = z.object({
+  error: z.object({
+    code: apiErrorCodeSchema,
+    message: z.string().min(1),
+    requestId: z.string().min(1)
+  })
+});
+
+export const paginationQuerySchema = z.object({
+  cursor: z.string().min(1).max(256).optional(),
+  limit: z.number().int().min(1).max(200).default(50)
+});
+
+export const paginationMetaSchema = z.object({
+  limit: z.number().int().min(1).max(200),
+  nextCursor: z.string().nullable(),
+  hasMore: z.boolean()
+});
+
+export const idempotencyKeyHeaderSchema = z.object({
+  "idempotency-key": uuidV7Schema
+});
+
 export const permissionScopeSchema = z.object({
   liveLocation: z.boolean(),
   journeyStatus: z.boolean(),
@@ -40,10 +75,37 @@ export const authLoginSchema = z.object({
   deviceId: uuidSchema.optional()
 });
 
+export const authRefreshSchema = z.object({
+  refreshToken: z.string().min(32).max(512),
+  deviceId: uuidSchema
+});
+
+export const authTokenPairSchema = z.object({
+  accessToken: z.string().min(1),
+  refreshToken: z.string().min(1),
+  expiresInSeconds: z.number().int().positive(),
+  serverTimeMs: z.number().int().nonnegative()
+});
+
 export const deviceRegisterSchema = z.object({
   deviceName: z.string().trim().min(1).max(80),
   platform: z.enum(["android", "web"]),
   pushToken: z.string().trim().min(1).max(512).nullable().optional()
+});
+
+export const deviceMetadataSchema = z.object({
+  id: uuidSchema,
+  userId: uuidSchema,
+  deviceName: z.string(),
+  platform: z.enum(["android", "web"]),
+  status: z.enum(["active", "revoked", "replaced"]),
+  lastSeenAt: isoTimestampSchema,
+  serverTimeMs: z.number().int().nonnegative()
+});
+
+export const deviceHeartbeatSchema = z.object({
+  deviceId: uuidSchema,
+  observedAt: isoTimestampSchema
 });
 
 export const contactInvitationCreateSchema = z.object({
@@ -56,9 +118,21 @@ export const contactInvitationAcceptSchema = z.object({
   invitationCode: z.string().trim().min(6).max(64)
 });
 
+export const trustedContactSummarySchema = z.object({
+  id: uuidSchema,
+  primaryUserId: uuidSchema,
+  contactUserId: uuidSchema.nullable(),
+  relationship: z.string(),
+  permissionScope: permissionScopeSchema,
+  status: z.enum(["pending", "active", "revoked"]),
+  acceptedAt: isoTimestampSchema.nullable(),
+  revokedAt: isoTimestampSchema.nullable()
+});
+
 export const locationRecordInputSchema = z.object({
   id: uuidV7Schema,
   deviceId: uuidSchema,
+  clientSeq: z.number().int().nonnegative(),
   latitude: latitudeSchema,
   longitude: longitudeSchema,
   accuracy: z.number().finite().min(0).max(10_000),
@@ -74,6 +148,32 @@ export const locationRecordInputSchema = z.object({
 
 export const locationBatchIngestSchema = z.object({
   records: z.array(locationRecordInputSchema).min(1).max(100)
+});
+
+export const batchLocationItemResultSchema = z.object({
+  id: uuidV7Schema,
+  clientSeq: z.number().int().nonnegative(),
+  status: z.enum(["accepted", "duplicate", "rejected"]),
+  errorCode: apiErrorCodeSchema.optional(),
+  message: z.string().optional()
+});
+
+export const locationBatchIngestResponseSchema = z.object({
+  acceptedCount: z.number().int().nonnegative(),
+  duplicateCount: z.number().int().nonnegative(),
+  rejectedCount: z.number().int().nonnegative(),
+  serverTimeMs: z.number().int().nonnegative(),
+  results: z.array(batchLocationItemResultSchema)
+});
+
+export const locationRecordResponseSchema = locationRecordInputSchema.extend({
+  receivedAt: isoTimestampSchema,
+  isStale: z.boolean()
+});
+
+export const locationHistoryResponseSchema = z.object({
+  items: z.array(locationRecordResponseSchema),
+  pagination: paginationMetaSchema
 });
 
 export const journeyStateSchema = z.enum([
@@ -108,6 +208,55 @@ export const journeyPatchSchema = z.object({
   state: journeyStateSchema.optional()
 });
 
+export const journeyAcknowledgeSchema = z.object({
+  action: z.enum(["im_safe", "extend_eta", "need_assistance"]),
+  extendMinutes: z.number().int().min(1).max(240).optional()
+});
+
+export const journeySummarySchema = z.object({
+  id: uuidV7Schema,
+  userId: uuidSchema,
+  destinationId: uuidSchema.nullable(),
+  destinationName: z.string(),
+  destinationLatitude: latitudeSchema,
+  destinationLongitude: longitudeSchema,
+  geofenceRadiusM: z.number().int(),
+  originLatitude: latitudeSchema,
+  originLongitude: longitudeSchema,
+  initialEta: isoTimestampSchema,
+  currentEta: isoTimestampSchema,
+  routingSource: z.string(),
+  etaIsOffline: z.boolean(),
+  state: journeyStateSchema,
+  startedAt: isoTimestampSchema,
+  completedAt: isoTimestampSchema.nullable()
+});
+
+export const routingEstimateRequestSchema = z.object({
+  originLatitude: latitudeSchema,
+  originLongitude: longitudeSchema,
+  destinationLatitude: latitudeSchema,
+  destinationLongitude: longitudeSchema,
+  mode: z.enum(["driving", "walking", "transit"]).default("driving")
+});
+
+export const routingEstimateResponseSchema = z.object({
+  durationSeconds: z.number().int().nonnegative(),
+  distanceMeters: z.number().nonnegative(),
+  estimatedArrival: isoTimestampSchema,
+  routingSource: z.string(),
+  etaIsOffline: z.boolean(),
+  confidence: z.enum(["high", "moderate", "approximate"]),
+  calculatedAt: isoTimestampSchema
+});
+
+export const routingProviderStatusSchema = z.object({
+  provider: z.string(),
+  available: z.boolean(),
+  trafficAware: z.boolean(),
+  checkedAt: isoTimestampSchema
+});
+
 export const emergencyEventCreateSchema = z.object({
   id: uuidV7Schema,
   deviceId: uuidSchema,
@@ -115,6 +264,24 @@ export const emergencyEventCreateSchema = z.object({
   eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
   locationRecordId: uuidV7Schema.nullable().default(null),
   activatedAt: isoTimestampSchema
+});
+
+export const emergencyEventResponseSchema = z.object({
+  id: uuidV7Schema,
+  userId: uuidSchema,
+  deviceId: uuidSchema,
+  journeyId: uuidV7Schema.nullable(),
+  eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
+  locationRecordId: uuidV7Schema.nullable(),
+  status: z.enum(["active", "acknowledged", "cancelled", "resolved"]),
+  activatedAt: isoTimestampSchema,
+  acknowledgedAt: isoTimestampSchema.nullable(),
+  resolvedAt: isoTimestampSchema.nullable()
+});
+
+export const emergencyResolveSchema = z.object({
+  resolution: z.enum(["cancelled", "resolved"]),
+  reason: z.string().trim().max(240).optional()
 });
 
 export const deviceHealthHeartbeatSchema = z.object({
@@ -137,4 +304,8 @@ export const healthResponseSchema = z.object({
   status: z.literal("ok"),
   service: z.literal("kavach-api"),
   timestamp: isoTimestampSchema
+});
+
+export const emptyAckResponseSchema = z.object({
+  ok: z.literal(true)
 });

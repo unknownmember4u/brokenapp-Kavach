@@ -6,13 +6,22 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
  * Local Expo Modules API native core for KAVACH.
- * Phase 0 skeleton exposing monotonic clock and module status; Phase 1+ adds
+ * Phase 0 skeleton exposing ping() and getCoreStatus(); Phase 1+ adds
  * FusedLocationProviderClient, SQLite persistence, outbox sync, journey state
  * machine, escalation alarms, SMS, and SOS handling.
  */
 class KavachCoreModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("KavachCore")
+
+    Function("ping") {
+      mapOf(
+        "ok" to true,
+        "pong" to "kavach-core",
+        "version" to "0.1.0",
+        "elapsedRealtimeMs" to SystemClock.elapsedRealtime().toDouble()
+      )
+    }
 
     Function("getCoreStatus") {
       mapOf(
@@ -24,4 +33,3 @@ class KavachCoreModule : Module() {
     }
   }
 }
-
