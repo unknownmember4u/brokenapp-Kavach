@@ -31,5 +31,20 @@ export default tseslint.config(
       "no-console": ["warn", { allow: ["warn", "error"] }]
     }
   },
+  {
+    files: ["**/*.cjs", "apps/mobile/metro.config.js"],
+    languageOptions: {
+      sourceType: "commonjs",
+      globals: {
+        require: "readonly",
+        module: "readonly",
+        __dirname: "readonly",
+        __filename: "readonly"
+      }
+    },
+    rules: {
+      "@typescript-eslint/no-require-imports": "off"
+    }
+  },
   eslintConfigPrettier
 );

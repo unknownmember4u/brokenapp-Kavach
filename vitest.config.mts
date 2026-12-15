@@ -12,11 +12,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json-summary"],
-      include: [
-        "packages/*/src/**/*.ts",
-        "internal/*/src/**/*.ts",
-        "services/*/src/**/*.ts"
-      ]
+      include: ["packages/*/src/**/*.ts", "internal/*/src/**/*.ts", "services/*/src/**/*.ts"]
     }
   }
 });
