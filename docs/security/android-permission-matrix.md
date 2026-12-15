@@ -1,0 +1,17 @@
+# Android Permission Matrix (API 29–35 / Android 10–15)
+
+**PRD References:** Section 4.7–4.10, Section 13 (Android Platform Constraints), Addendum A.1.
+
+Target reference devices span **Android 10–13 (API 29–33)** while compiling against **Android 15 (API 35)** as required by Expo SDK 58.
+
+| Permission / Capability | Android API Level | Purpose in KAVACH | Request Flow | Honest Behavior When Denied / Revoked |
+| --- | --- | --- | --- | --- |
+| `ACCESS_FINE_LOCATION` & `ACCESS_COARSE_LOCATION` | All (API 29+) | High-accuracy GNSS + fused location fixes | Onboarding step 1 (foreground rationale first) | App enters `UNAVAILABLE` location state; displays clear permission warning and settings shortcut; notifies trusted contact per policy. |
+| `ACCESS_BACKGROUND_LOCATION` | API 29+ (Settings deep-link on API 30+) | Continuous sharing & journey monitoring while screen off/backgrounded | Requested *after* foreground location granted, with explicit rationale | Sharing works only while app is in foreground or active foreground service started from foreground; UI warns honestly that background recovery is degraded. |
+| `FOREGROUND_SERVICE` & `FOREGROUND_SERVICE_LOCATION` | API 28+ / API 34+ (`location` FGS type required) | Visible persistent tracking notification & reliable location service | Manifest + started only after explicit user consent & location permission | Service does not silently run without visible notification; permission failure surfaced in Device Health. |
+| `POST_NOTIFICATIONS` | API 33+ (Android 13+) | Visible foreground service indicator, delay alerts, SOS confirmation | Onboarding step 3 | Foreground service still runs on Android 13+, but alerts/notification visibility are degraded; Device Health flags missing notification permission. |
+| `SEND_SMS` | All | Offline fallback alerts (delay escalation, SOS, low battery) | Explicit onboarding consent (optional if user declines) | SMS fallback marked `unavailable` in UI & Device Health; fallback opens `ACTION_SENDTO` (`smsto:`) composer when user triggers manually; never claims silent SMS sent. |
+| `READ_PHONE_STATE` | All (scoped for dual-SIM subscription selection) | Identify active SIM subscriptions (`SubscriptionManager`) for dual-SIM SMS fallback | Requested alongside SMS setup (or `READ_BASIC_PHONE_STATE` where applicable) | Falls back to system default SMS subscription (`SmsManager.getDefault()`). |
+| `ACTION_DIAL` (no `CALL_PHONE` required by default; optional `CALL_PHONE` only with explicit user toggle) | All | Emergency calling action to trusted contact or `112` | No runtime permission needed for `ACTION_DIAL`; `CALL_PHONE` only if explicitly enabled | Launches Android dialer pre-filled; UI records `intent_launched` and **never** claims the call connected. |
+| `RECEIVE_BOOT_COMPLETED` | All | Restore persistent journey/sharing/outbox monitoring after device reboot without starting JS engine | Manifest permission (user-enabled sharing state checked in Kotlin) | If OEM restricts boot receivers or app was force-stopped, Device Health notes OS limitation honestly. |
+| Battery Optimization Exemption (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` / OEM guidance) | All | Reduce aggressive OEM Doze/background kills on REF-LOW | Guided Settings prompt + diagnostics (no Play Store policy violation; private APK) | Reports battery optimization active warning in Device Health; never guarantees indefinite execution. |

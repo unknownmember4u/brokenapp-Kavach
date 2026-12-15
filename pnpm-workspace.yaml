@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+  - "services/*"
+  - "internal/*"
+  - "packages/*"
+
+nodeLinker: hoisted
+strictPeerDependencies: false

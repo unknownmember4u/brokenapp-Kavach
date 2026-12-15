@@ -1,0 +1,32 @@
+{
+  "name": "kavach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KAVACH — Private, offline-first personal safety and location intelligence platform",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --if-present run typecheck",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "pnpm --filter @kavach/shared-types --filter @kavach/validation --filter @kavach/contracts --filter \"./internal/*\" --filter @kavach/api --filter @kavach/dashboard run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.3",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  }
+}
