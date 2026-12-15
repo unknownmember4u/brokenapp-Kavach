@@ -7,6 +7,7 @@
 ## Context
 
 PRD Section 8.2 requires encrypting sensitive local data in SQLite on Android. Addendum A.5 states:
+
 > "Field-level AES-GCM with a Keystore-held key for sensitive fields, or SQLCipher. The choice is made by benchmark on REF-LOW and recorded in an architecture decision record."
 
 Additionally, budget `P-16` requires **local location insert <= 10 ms at p95** on `REF-LOW` (32 GB eMMC slow random I/O, Cortex-A53/A55), and `P-03` caps release APK size at **<= 35 MB per ABI** (SQLCipher adds native `.so` weight per ABI).

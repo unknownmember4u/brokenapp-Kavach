@@ -1,6 +1,6 @@
 # KAVACH (कवच)
 
-> **"दूर रहकर भी, साथ।"** · *Presence Beyond Distance.*
+> **"दूर रहकर भी, साथ।"** · _Presence Beyond Distance._
 
 Private, offline-first personal safety and location intelligence platform for Android, built around one primary user and one authorized trusted contact.
 

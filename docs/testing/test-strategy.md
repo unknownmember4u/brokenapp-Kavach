@@ -5,6 +5,7 @@
 ## 1. Unit Testing (Pure Logic First — Target >= 85% Line Coverage)
 
 Pure logic modules must be isolated from Android framework singletons and I/O so they run deterministically in JVM (`kavach-core` JUnit) and Node (`vitest`):
+
 - Location quality pipeline: coordinate/timestamp validation, accuracy classification (`Excellent`–`Poor`), stale detection (`elapsedRealtime`), implausible jump handling without dropping valid vehicle speeds, movement state transitions.
 - Journey state machine (`draft` -> `active` -> `in_progress` -> `delayed` -> `arrived` / `cancelled` / `expired` / `interrupted`) + multi-observation arrival geofence.
 - ETA calculation & stabilization + offline distance/speed model + provider fallback.

@@ -41,10 +41,10 @@ Establish the KAVACH modular monolith repository layout, verified dependency pin
 
 ## Risks & Mitigations
 
-- **Android SDK / NDK / Gradle build environment:** Local `/home/unknown/Android/Sdk` currently has `platforms/android-35` and `build-tools/{34.0.0,35.0.0}`, without an NDK directory pre-installed. Expo RN 0.88 / MapLibre Native prebuild may request specific Android SDK/NDK components or Gradle downloads. *Mitigation:* Run `npx expo prebuild --platform android` and `./gradlew assembleDebug` early; record exact missing SDK/NDK requirements or build results transparently in `phase-0.md`.
-- **pnpm symlink resolution with Expo/Metro/Gradle:** Strict pnpm store can confuse Gradle autolinking. *Mitigation:* Verify with `.npmrc` (`node-linker=hoisted` or verified autolinking) and test `expo prebuild`.
-- **TypeScript 7 vs `typescript-eslint`:** `typescript@latest` is `7.0.2`, while `typescript-eslint@8.76.0` requires `<6.1.0`. *Mitigation:* Pin `typescript@6.0.3` (which matches Expo SDK 58 template `~6.0.3`) and document in ADR-0001.
-- **MapLibre RN `@turf/*` transitive dependency:** `@maplibre/maplibre-react-native@11.5.2` depends internally on four `@turf/*` micro-packages (`length`, `helpers`, `distance`, `nearest-point-on-line`). *Mitigation:* Explicitly note this transitive dependency in ADR-0003 and ensure zero direct turf/lodash/moment dependencies in our packages.
+- **Android SDK / NDK / Gradle build environment:** Local `/home/unknown/Android/Sdk` currently has `platforms/android-35` and `build-tools/{34.0.0,35.0.0}`, without an NDK directory pre-installed. Expo RN 0.88 / MapLibre Native prebuild may request specific Android SDK/NDK components or Gradle downloads. _Mitigation:_ Run `npx expo prebuild --platform android` and `./gradlew assembleDebug` early; record exact missing SDK/NDK requirements or build results transparently in `phase-0.md`.
+- **pnpm symlink resolution with Expo/Metro/Gradle:** Strict pnpm store can confuse Gradle autolinking. _Mitigation:_ Verify with `.npmrc` (`node-linker=hoisted` or verified autolinking) and test `expo prebuild`.
+- **TypeScript 7 vs `typescript-eslint`:** `typescript@latest` is `7.0.2`, while `typescript-eslint@8.76.0` requires `<6.1.0`. _Mitigation:_ Pin `typescript@6.0.3` (which matches Expo SDK 58 template `~6.0.3`) and document in ADR-0001.
+- **MapLibre RN `@turf/*` transitive dependency:** `@maplibre/maplibre-react-native@11.5.2` depends internally on four `@turf/*` micro-packages (`length`, `helpers`, `distance`, `nearest-point-on-line`). _Mitigation:_ Explicitly note this transitive dependency in ADR-0003 and ensure zero direct turf/lodash/moment dependencies in our packages.
 
 ## Test Plan (Phase 0 Exit Gate)
 

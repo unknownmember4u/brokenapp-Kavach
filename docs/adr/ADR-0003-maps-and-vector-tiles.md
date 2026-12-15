@@ -11,7 +11,7 @@ PRD Addendum A.4 supersedes Section 7.1's mention of React Native Maps. Google M
 ## Decision
 
 1. **Mobile Maps:** `@maplibre/maplibre-react-native` pinned to `11.5.2` (verified compatible with Expo SDK >= 54, RN >= 0.80, New Architecture) via its Expo config plugin.
-   - *Transitive dependency audit:* `@maplibre/maplibre-react-native@11.5.2` brings `@turf/length`, `@turf/helpers`, `@turf/distance`, and `@turf/nearest-point-on-line` internally. KAVACH application code will NOT add any direct `@turf/*` or mega-library dependencies; KAVACH's own geometry needs (Haversine distance, point-to-segment snapping distance) are implemented in tiny, pure Kotlin/TypeScript helpers.
+   - _Transitive dependency audit:_ `@maplibre/maplibre-react-native@11.5.2` brings `@turf/length`, `@turf/helpers`, `@turf/distance`, and `@turf/nearest-point-on-line` internally. KAVACH application code will NOT add any direct `@turf/*` or mega-library dependencies; KAVACH's own geometry needs (Haversine distance, point-to-segment snapping distance) are implemented in tiny, pure Kotlin/TypeScript helpers.
 2. **Dashboard Maps:** `maplibre-gl` pinned to `6.22.0`, always lazy-loaded so the initial dashboard JS bundle stays <= 200 KB gzip (`P-15`).
 3. **Tiles & Style:**
    - Self-hosted OpenStreetMap vector tiles for the operating region (awaiting owner operating region confirmation).

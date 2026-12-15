@@ -26,6 +26,7 @@
 ## 4. Definition of Done (PRD Section 21)
 
 A feature is complete only when:
+
 1. Functional requirements are implemented.
 2. Unit tests pass (target >= 85% line coverage on pure logic).
 3. Integration tests pass.
