@@ -36,7 +36,7 @@ export const apiErrorEnvelopeSchema = z.object({
 
 export const paginationQuerySchema = z.object({
   cursor: z.string().min(1).max(256).optional(),
-  limit: z.number().int().min(1).max(200).default(50)
+  limit: z.coerce.number().int().min(1).max(200).default(50)
 });
 
 export const paginationMetaSchema = z.object({
@@ -66,13 +66,34 @@ export const authProvisionSchema = z.object({
   role: z.enum(["primary", "trusted_contact"])
 });
 
+export const authProvisionCeremonySchema = z.object({
+  provisioningSecret: z.string().trim().min(16).max(256),
+  primaryUser: authProvisionSchema.extend({
+    role: z.literal("primary").default("primary")
+  }),
+  trustedContact: authProvisionSchema.extend({
+    role: z.literal("trusted_contact").default("trusted_contact")
+  })
+});
+
+export const authProvisionResponseSchema = z.object({
+  primaryUserId: uuidSchema,
+  trustedContactUserId: uuidSchema,
+  primaryRecoveryCodes: z.array(z.string().min(8)).min(4),
+  trustedContactRecoveryCodes: z.array(z.string().min(8)).min(4),
+  provisioningLocked: z.literal(true),
+  provisionedAt: isoTimestampSchema
+});
+
 export const authLoginSchema = z.object({
   phoneNumber: z
     .string()
     .trim()
     .regex(/^\+[1-9]\d{6,14}$/),
   password: z.string().min(1).max(128),
-  deviceId: uuidSchema.optional()
+  deviceId: uuidSchema.optional(),
+  deviceName: z.string().trim().min(1).max(80).optional(),
+  platform: z.enum(["android", "web"]).optional()
 });
 
 export const authRefreshSchema = z.object({
@@ -80,17 +101,37 @@ export const authRefreshSchema = z.object({
   deviceId: uuidSchema
 });
 
+export const authLogoutSchema = z
+  .object({
+    refreshToken: z.string().min(32).max(512).optional(),
+    allSessions: z.boolean().default(false)
+  })
+  .optional();
+
 export const authTokenPairSchema = z.object({
   accessToken: z.string().min(1),
   refreshToken: z.string().min(1),
   expiresInSeconds: z.number().int().positive(),
-  serverTimeMs: z.number().int().nonnegative()
+  serverTimeMs: z.number().int().nonnegative(),
+  userId: uuidSchema,
+  role: z.enum(["primary", "trusted_contact"]),
+  deviceId: uuidSchema.nullable()
+});
+
+export const userProfileSchema = z.object({
+  id: uuidSchema,
+  displayName: z.string(),
+  phoneNumber: z.string(),
+  role: z.enum(["primary", "trusted_contact"]),
+  status: z.enum(["active", "disabled"]),
+  createdAt: isoTimestampSchema
 });
 
 export const deviceRegisterSchema = z.object({
   deviceName: z.string().trim().min(1).max(80),
   platform: z.enum(["android", "web"]),
-  pushToken: z.string().trim().min(1).max(512).nullable().optional()
+  pushToken: z.string().trim().min(1).max(512).nullable().optional(),
+  devicePublicKey: z.string().trim().min(16).max(2048).nullable().optional()
 });
 
 export const deviceMetadataSchema = z.object({
@@ -101,6 +142,26 @@ export const deviceMetadataSchema = z.object({
   status: z.enum(["active", "revoked", "replaced"]),
   lastSeenAt: isoTimestampSchema,
   serverTimeMs: z.number().int().nonnegative()
+});
+
+export const deviceReplaceSchema = z
+  .object({
+    password: z.string().min(1).max(128),
+    recoveryCode: z.string().trim().min(8).max(64).optional(),
+    approvalCode: z.string().trim().min(8).max(128).optional(),
+    newDeviceName: z.string().trim().min(1).max(80),
+    platform: z.enum(["android", "web"]),
+    pushToken: z.string().trim().min(1).max(512).nullable().optional(),
+    devicePublicKey: z.string().trim().min(16).max(2048).nullable().optional()
+  })
+  .refine((value) => Boolean(value.recoveryCode || value.approvalCode), {
+    message: "Either recoveryCode or approvalCode is required for device replacement"
+  });
+
+export const deviceReplaceResponseSchema = z.object({
+  device: deviceMetadataSchema,
+  tokens: authTokenPairSchema,
+  replacedDeviceId: uuidSchema.nullable()
 });
 
 export const deviceHeartbeatSchema = z.object({
@@ -114,8 +175,24 @@ export const contactInvitationCreateSchema = z.object({
   expiresInMinutes: z.number().int().min(5).max(1440).default(60)
 });
 
+export const contactInvitationCreateResponseSchema = z.object({
+  id: uuidSchema,
+  primaryUserId: uuidSchema,
+  relationship: z.string(),
+  permissionScope: permissionScopeSchema,
+  qrPayload: z.string().min(1),
+  manualCode: z.string().min(6),
+  expiresAt: isoTimestampSchema,
+  maxAttempts: z.number().int().positive(),
+  status: z.literal("pending")
+});
+
 export const contactInvitationAcceptSchema = z.object({
-  invitationCode: z.string().trim().min(6).max(64)
+  invitationCode: z.string().trim().min(6).max(128)
+});
+
+export const contactConfirmSchema = z.object({
+  accept: z.boolean().default(true)
 });
 
 export const trustedContactSummarySchema = z.object({
@@ -125,8 +202,22 @@ export const trustedContactSummarySchema = z.object({
   relationship: z.string(),
   permissionScope: permissionScopeSchema,
   status: z.enum(["pending", "active", "revoked"]),
+  contactAcceptedAt: isoTimestampSchema.nullable().optional(),
+  primaryConfirmedAt: isoTimestampSchema.nullable().optional(),
   acceptedAt: isoTimestampSchema.nullable(),
   revokedAt: isoTimestampSchema.nullable()
+});
+
+export const trustedContactListResponseSchema = z.object({
+  contacts: z.array(trustedContactSummarySchema)
+});
+
+export const subjectQuerySchema = z.object({
+  subjectUserId: uuidSchema.optional()
+});
+
+export const locationHistoryQuerySchema = paginationQuerySchema.extend({
+  subjectUserId: uuidSchema.optional()
 });
 
 export const locationRecordInputSchema = z.object({
@@ -298,6 +389,21 @@ export const deviceHealthHeartbeatSchema = z.object({
     sms: z.boolean()
   }),
   recordedAt: isoTimestampSchema
+});
+
+export const auditEventSchema = z.object({
+  id: uuidV7Schema,
+  actorId: uuidSchema.nullable(),
+  action: z.string().min(1),
+  resourceType: z.string().min(1),
+  resourceId: z.string().min(1),
+  timestamp: isoTimestampSchema,
+  metadata: z.record(z.string(), z.unknown())
+});
+
+export const auditEventsResponseSchema = z.object({
+  items: z.array(auditEventSchema),
+  pagination: paginationMetaSchema
 });
 
 export const healthResponseSchema = z.object({

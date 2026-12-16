@@ -83,6 +83,18 @@ export interface NativeCoreStateSnapshot {
   recentRecoveryEvents: NativeRecoveryEvent[];
 }
 
+export interface NativeSessionStatus {
+  authenticated: boolean;
+  userId: string | null;
+  role: "primary" | "trusted_contact" | null;
+  deviceId: string | null;
+  baseUrl: string | null;
+  serverClockSkewMs: number;
+  lastSyncWallMs: number | null;
+  pendingOutboxCount: number;
+  lastSyncError: string | null;
+}
+
 export interface StorageBenchmarkMetrics {
   mode: string;
   iterations: number;
@@ -110,6 +122,15 @@ interface KavachCoreNativeModule {
   runStorageBenchmark(iterations: number): StorageBenchmarkReport;
   openAppSettings(): boolean;
   openBatteryOptimizationSettings(): boolean;
+  configureApiBaseUrl?(baseUrl: string): boolean;
+  getSessionStatus?(): NativeSessionStatus;
+  loginNative?(
+    phoneNumber: string,
+    password: string,
+    deviceName: string
+  ): Promise<NativeSessionStatus>;
+  logoutNative?(): Promise<NativeSessionStatus>;
+  triggerSyncNow?(): Promise<NativeSessionStatus>;
   addListener?(
     eventName: "onStateUpdate",
     listener: (snapshot: NativeCoreStateSnapshot) => void
@@ -210,6 +231,52 @@ const KavachCore = {
 
   openBatteryOptimizationSettings(): boolean {
     return nativeModule ? nativeModule.openBatteryOptimizationSettings() : false;
+  },
+
+  configureApiBaseUrl(baseUrl: string): boolean {
+    return nativeModule?.configureApiBaseUrl ? nativeModule.configureApiBaseUrl(baseUrl) : false;
+  },
+
+  getSessionStatus(): NativeSessionStatus {
+    if (nativeModule?.getSessionStatus) {
+      return nativeModule.getSessionStatus();
+    }
+    return {
+      authenticated: false,
+      userId: null,
+      role: null,
+      deviceId: null,
+      baseUrl: null,
+      serverClockSkewMs: 0,
+      lastSyncWallMs: null,
+      pendingOutboxCount: 0,
+      lastSyncError: "KAVACH_CORE_UNAVAILABLE"
+    };
+  },
+
+  async loginNative(
+    phoneNumber: string,
+    password: string,
+    deviceName: string
+  ): Promise<NativeSessionStatus> {
+    if (nativeModule?.loginNative) {
+      return nativeModule.loginNative(phoneNumber, password, deviceName);
+    }
+    return this.getSessionStatus();
+  },
+
+  async logoutNative(): Promise<NativeSessionStatus> {
+    if (nativeModule?.logoutNative) {
+      return nativeModule.logoutNative();
+    }
+    return this.getSessionStatus();
+  },
+
+  async triggerSyncNow(): Promise<NativeSessionStatus> {
+    if (nativeModule?.triggerSyncNow) {
+      return nativeModule.triggerSyncNow();
+    }
+    return this.getSessionStatus();
   },
 
   subscribeToStateUpdates(listener: (snapshot: NativeCoreStateSnapshot) => void): () => void {

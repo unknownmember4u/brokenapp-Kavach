@@ -2,6 +2,7 @@ package com.kavach.core.service
 
 import android.content.Context
 import android.os.SystemClock
+import com.kavach.core.auth.NativeTokenStore
 import com.kavach.core.db.KavachDatabaseDao
 import com.kavach.core.db.KavachSqliteOpenHelper
 import com.kavach.core.db.LocationRecordEntity
@@ -12,6 +13,9 @@ import com.kavach.core.location.LocationQualityPipeline
 import com.kavach.core.location.LocationQualityState
 import com.kavach.core.location.ProcessedLocation
 import com.kavach.core.location.SchedulerMode
+import com.kavach.core.sync.DaoSyncOutboxStore
+import com.kavach.core.sync.HttpSyncTransport
+import com.kavach.core.sync.SyncEngine
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -65,8 +69,12 @@ class KavachCoreRuntime private constructor(
 ) {
   val dbHelper = KavachSqliteOpenHelper(appContext)
   val dao = KavachDatabaseDao(dbHelper)
+  val tokenStore = NativeTokenStore(appContext)
+  val syncTransport = HttpSyncTransport()
+  val outboxStore = DaoSyncOutboxStore(dao)
+  val syncEngine = SyncEngine(tokenStore, outboxStore, syncTransport)
   val healthCollector = DeviceHealthCollector(appContext, dao)
-  val pipeline = LocationQualityPipeline(phase1SyncDisabled = true)
+  val pipeline = LocationQualityPipeline(phase1SyncDisabled = false)
   val scheduler = AdaptiveScheduler()
   val throttler = UiEventThrottler(minIntervalMs = 1_000L)
 

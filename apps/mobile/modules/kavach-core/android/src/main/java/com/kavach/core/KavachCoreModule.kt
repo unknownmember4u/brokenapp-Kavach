@@ -5,13 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import com.kavach.core.auth.PublicSessionStatus
+import com.kavach.core.auth.StoredAuthSession
 import com.kavach.core.db.StorageEncryptionBenchmark
 import com.kavach.core.recovery.LocationWatchdogWorker
 import com.kavach.core.service.CoreRuntimeStateSnapshot
 import com.kavach.core.service.KavachCoreRuntime
 import com.kavach.core.service.LocationForegroundService
+import com.kavach.core.sync.SyncWorker
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
 
 /**
  * Local Expo Modules API native core for KAVACH.
@@ -115,6 +119,10 @@ class KavachCoreModule : Module() {
       if (enabled) {
         LocationWatchdogWorker.ensureScheduled(ctx)
         LocationForegroundService.startFromForeground(ctx)
+        if (runtime.tokenStore.getSession() != null) {
+          SyncWorker.ensurePeriodicSync(ctx)
+          SyncWorker.enqueueImmediateSync(ctx)
+        }
       } else {
         LocationWatchdogWorker.cancel(ctx)
         LocationForegroundService.stop(ctx)
@@ -123,6 +131,145 @@ class KavachCoreModule : Module() {
       val snapshot = runtime.buildSnapshot()
       runtime.emitIfAllowed(force = true)
       snapshotToMap(snapshot)
+    }
+
+    Function("configureApiBaseUrl") { baseUrl: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      runtime.tokenStore.setBaseUrl(baseUrl)
+      true
+    }
+
+    Function("getSessionStatus") {
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      sessionStatusToMap(
+        runtime.tokenStore.getPublicStatus(
+          lastSyncWallMs = runtime.dao.getLastSyncWallMs(),
+          pendingOutboxCount = runtime.dao.getUnsyncedLocationCount()
+        )
+      )
+    }
+
+    AsyncFunction("loginNative") { phoneNumber: String, password: String, deviceName: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val baseUrl = runtime.tokenStore.getBaseUrl()
+        ?: throw IllegalStateException("API base URL must be configured before login")
+
+      val existingDeviceId = runtime.tokenStore.getSession()?.deviceId
+      val loginBody = JSONObject().apply {
+        put("phoneNumber", phoneNumber.trim())
+        put("password", password)
+        if (existingDeviceId != null) {
+          put("deviceId", existingDeviceId)
+        }
+      }.toString()
+
+      val loginResp = runtime.syncTransport.postJson(
+        url = "${baseUrl.trimEnd('/')}/api/v1/auth/login",
+        accessToken = null,
+        jsonBody = loginBody
+      )
+      if (loginResp.statusCode !in 200..299) {
+        runtime.tokenStore.updateLastSyncError("LOGIN_HTTP_${loginResp.statusCode}")
+        throw IllegalStateException("Authentication failed (${loginResp.statusCode})")
+      }
+
+      val loginJson = JSONObject(loginResp.body)
+      var accessToken = loginJson.getString("accessToken")
+      var refreshToken = loginJson.getString("refreshToken")
+      var expiresInSec = loginJson.optLong("expiresInSeconds", 900L)
+      var serverTimeMs = loginJson.optLong("serverTimeMs", System.currentTimeMillis())
+      val userId = loginJson.getString("userId")
+      val role = loginJson.getString("role")
+      var deviceId = if (loginJson.isNull("deviceId")) null else loginJson.optString("deviceId", "")
+        .ifBlank { null }
+
+      if (deviceId == null) {
+        val regBody = JSONObject().apply {
+          put("deviceName", deviceName.ifBlank { "KAVACH Android" })
+          put("platform", "android")
+        }.toString()
+        val regResp = runtime.syncTransport.postJson(
+          url = "${baseUrl.trimEnd('/')}/api/v1/devices/register",
+          accessToken = accessToken,
+          jsonBody = regBody
+        )
+        if (regResp.statusCode !in 200..299) {
+          throw IllegalStateException("Device registration failed (${regResp.statusCode})")
+        }
+        val regJson = JSONObject(regResp.body)
+        deviceId = regJson.getString("id")
+        serverTimeMs = regJson.optLong("serverTimeMs", serverTimeMs)
+      }
+
+      val nowWall = System.currentTimeMillis()
+      val skewMs = serverTimeMs - nowWall
+      runtime.tokenStore.saveSession(
+        StoredAuthSession(
+          baseUrl = baseUrl,
+          accessToken = accessToken,
+          refreshToken = refreshToken,
+          expiresAtEpochMs = nowWall + (expiresInSec * 1000L),
+          userId = userId,
+          role = role,
+          deviceId = deviceId,
+          serverClockSkewMs = skewMs,
+          lastSyncError = null
+        )
+      )
+      runtime.dao.setServerClockSkewMs(skewMs, SystemClock.elapsedRealtime())
+      SyncWorker.ensurePeriodicSync(ctx)
+      SyncWorker.enqueueImmediateSync(ctx)
+
+      sessionStatusToMap(
+        runtime.tokenStore.getPublicStatus(
+          lastSyncWallMs = runtime.dao.getLastSyncWallMs(),
+          pendingOutboxCount = runtime.dao.getUnsyncedLocationCount()
+        )
+      )
+    }
+
+    AsyncFunction("logoutNative") {
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val session = runtime.tokenStore.getSession()
+      if (session != null) {
+        try {
+          val logoutBody = JSONObject().apply {
+            put("refreshToken", session.refreshToken)
+          }.toString()
+          runtime.syncTransport.postJson(
+            url = "${session.baseUrl.trimEnd('/')}/api/v1/auth/logout",
+            accessToken = session.accessToken,
+            jsonBody = logoutBody
+          )
+        } catch (_: Throwable) {
+          // Always clear local session even if server is offline
+        }
+      }
+      runtime.tokenStore.clearSession(null)
+      SyncWorker.cancelAll(ctx)
+      sessionStatusToMap(
+        runtime.tokenStore.getPublicStatus(
+          lastSyncWallMs = runtime.dao.getLastSyncWallMs(),
+          pendingOutboxCount = runtime.dao.getUnsyncedLocationCount()
+        )
+      )
+    }
+
+    AsyncFunction("triggerSyncNow") {
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      runtime.syncEngine.syncPending(forceImmediate = true)
+      runtime.emitIfAllowed(force = true)
+      sessionStatusToMap(
+        runtime.tokenStore.getPublicStatus(
+          lastSyncWallMs = runtime.dao.getLastSyncWallMs(),
+          pendingOutboxCount = runtime.dao.getUnsyncedLocationCount()
+        )
+      )
     }
 
     Function("runStorageBenchmark") { iterations: Int ->
@@ -183,6 +330,20 @@ class KavachCoreModule : Module() {
 
   private fun requireContext() =
     requireNotNull(appContext.reactContext) { "React context is unavailable" }
+
+  private fun sessionStatusToMap(status: PublicSessionStatus): Map<String, Any?> {
+    return mapOf(
+      "authenticated" to status.authenticated,
+      "userId" to status.userId,
+      "role" to status.role,
+      "deviceId" to status.deviceId,
+      "baseUrl" to status.baseUrl,
+      "serverClockSkewMs" to status.serverClockSkewMs.toDouble(),
+      "lastSyncWallMs" to status.lastSyncWallMs?.toDouble(),
+      "pendingOutboxCount" to status.pendingOutboxCount.toDouble(),
+      "lastSyncError" to status.lastSyncError
+    )
+  }
 
   private fun snapshotToMap(snapshot: CoreRuntimeStateSnapshot): Map<String, Any?> {
     val latest = snapshot.latestLocation

@@ -1,4 +1,3 @@
-
 FROM node:22-alpine AS base
 WORKDIR /app
 RUN corepack enable
@@ -22,7 +21,9 @@ COPY --from=build /app/internal ./internal
 COPY --from=build /app/services/api/dist ./services/api/dist
 COPY --from=build /app/services/api/migrations ./services/api/migrations
 COPY --from=build /app/services/api/package.json ./services/api/package.json
+RUN chown -R node:node /app
 USER node
 EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "services/api/dist/server.js"]
-

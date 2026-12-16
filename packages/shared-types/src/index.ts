@@ -138,12 +138,33 @@ export interface DeviceHealthSnapshot {
 export interface TrustedContactSummary {
   id: string;
   primaryUserId: string;
-  contactUserId: string;
+  contactUserId: string | null;
   relationship: string;
   permissionScope: PermissionScope;
   status: "pending" | "active" | "revoked";
+  contactAcceptedAt?: string | null;
+  primaryConfirmedAt?: string | null;
   acceptedAt: string | null;
   revokedAt: string | null;
+}
+
+export interface UserProfile {
+  id: string;
+  displayName: string;
+  phoneNumber: string;
+  role: UserRole;
+  status: "active" | "disabled";
+  createdAt: string;
+}
+
+export interface AuditEventRecord {
+  id: string;
+  actorId: string | null;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  timestamp: string;
+  metadata: Record<string, unknown>;
 }
 
 export type SseEventType =

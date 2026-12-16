@@ -13,6 +13,7 @@
 ## 2. Implemented Scope
 
 ### Native Core (`apps/mobile/modules/kavach-core`)
+
 - **SQLite Layer (`com.kavach.core.db`):**
   - `KavachSchemaMigrations`: versioned v1 -> v2 schema adding `device_health_snapshots`, `recovery_events`, and retention indexes.
   - `KavachSqliteOpenHelper`: WAL mode + foreign key enforcement + transactional upgrades.
@@ -30,12 +31,14 @@
   - `KavachCoreModule` + `UiEventThrottler`: zero events when no JS listener is active, `<= 1 Hz` throttled `onStateUpdate`, and query/control API (`ping`, `getCoreStatus`, `getCurrentState`, `setLocationSharingEnabled`, `runStorageBenchmark`, `openAppSettings`, `openBatteryOptimizationSettings`).
 
 ### React Native UI & Map Spike (`apps/mobile/src/`)
+
 - `OnboardingScreen.tsx` & `androidPermissions.ts`: two-step foreground -> background location flow, notification request (API 33+), Realme UI battery optimization guidance, explicit consent gate, and honest background limitation notice.
 - `HomeDashboardScreen.tsx`: visible sharing indicator, **two-tap sharing disable**, latest local SQLite fix display, device summary.
 - `DiagnosticsScreen.tsx`: full permissions/health readout, recovery log, `runStorageBenchmark` runner, and OS background limitation notice.
 - `MapFeasibilityScreen.tsx`: offline inline MapLibre style (0 network requests), position marker, accuracy circle, Devanagari shaping test label (`कवच · नई दिल्ली · क्ष श्र द्य`), and mount-to-first-frame timer.
 
 ### Added Native Dependencies (Justified)
+
 - `com.google.android.gms:play-services-location:21.3.0`: required by PRD Section 4.2/7.1/10.2 for `FusedLocationProviderClient` (APK size impact pending release build measurement).
 - `androidx.work:work-runtime-ktx:2.10.0`: required by PRD Section 7.1/13 for `WorkManager` watchdog (APK size impact pending release build measurement).
 
@@ -49,12 +52,12 @@
 
 ## 4. Exit Gate Status
 
-| Gate | Requirement                                                     | Status                                      |
-| ---- | --------------------------------------------------------------- | ------------------------------------------- |
-| 1    | Unit & workspace tests pass (`>= 85%` coverage on pure logic)   | **PENDING** (no `node`/`pnpm`/`java` here)  |
-| 2    | Background tracking works on real `RMX2020`                     | **PENDING** (no Android SDK/`adb`/device)   |
-| 3    | Location survives process restart                               | **PENDING** (real-device check required)    |
-| 4    | Reboot recovery works or reports exact Realme UI/OS limitation  | **PENDING** (real-device check required)    |
-| 5    | Performance measurements recorded (`P-01`..`P-19` / AES-GCM)    | **PENDING** (release build on `RMX2020`)    |
-| 6    | Zero network traffic generated in Phase 1                       | **DESIGNED** (verified statically; no HTTP) |
-| 7    | Map feasibility decision documented (`ADR-0013`)                | **DOCUMENTED** (metrics pending `RMX2020`)  |
+| Gate | Requirement                                                    | Status                                      |
+| ---- | -------------------------------------------------------------- | ------------------------------------------- |
+| 1    | Unit & workspace tests pass (`>= 85%` coverage on pure logic)  | **PENDING** (no `node`/`pnpm`/`java` here)  |
+| 2    | Background tracking works on real `RMX2020`                    | **PENDING** (no Android SDK/`adb`/device)   |
+| 3    | Location survives process restart                              | **PENDING** (real-device check required)    |
+| 4    | Reboot recovery works or reports exact Realme UI/OS limitation | **PENDING** (real-device check required)    |
+| 5    | Performance measurements recorded (`P-01`..`P-19` / AES-GCM)   | **PENDING** (release build on `RMX2020`)    |
+| 6    | Zero network traffic generated in Phase 1                      | **DESIGNED** (verified statically; no HTTP) |
+| 7    | Map feasibility decision documented (`ADR-0013`)               | **DOCUMENTED** (metrics pending `RMX2020`)  |

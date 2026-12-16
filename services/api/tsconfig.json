@@ -11,8 +11,12 @@
     { "path": "../../packages/shared-types" },
     { "path": "../../packages/validation" },
     { "path": "../../packages/contracts" },
+    { "path": "../../internal/audit" },
     { "path": "../../internal/auth" },
-    { "path": "../../internal/health" }
+    { "path": "../../internal/contacts" },
+    { "path": "../../internal/devices" },
+    { "path": "../../internal/health" },
+    { "path": "../../internal/location" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "dist"]

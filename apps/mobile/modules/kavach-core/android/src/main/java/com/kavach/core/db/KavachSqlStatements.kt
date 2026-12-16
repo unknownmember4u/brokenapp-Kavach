@@ -32,6 +32,34 @@ object KavachSqlStatements {
     LIMIT 1
   """
 
+  const val SELECT_UNSYNCED_LOCATIONS = """
+    SELECT id, client_seq, latitude, longitude, accuracy, altitude, speed, bearing,
+      provider, is_mock, quality_state, battery_level, network_status,
+      elapsed_realtime_ms, wall_clock_ms, synced, pinned_by_emergency
+    FROM location_records
+    WHERE synced = 0
+    ORDER BY client_seq ASC, wall_clock_ms ASC
+    LIMIT ?
+  """
+
+  const val COUNT_UNSYNCED_LOCATIONS = """
+    SELECT COUNT(*) FROM location_records WHERE synced = 0
+  """
+
+  const val UPSERT_OUTBOX_ITEM = """
+    INSERT OR IGNORE INTO outbox (
+      id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val SELECT_READY_OUTBOX_ITEMS = """
+    SELECT id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at
+    FROM outbox
+    WHERE status = 'pending' AND next_attempt_at <= ? AND expires_at > ?
+    ORDER BY priority DESC, created_at ASC
+    LIMIT ?
+  """
+
   const val INSERT_EMERGENCY_EVENT = """
     INSERT OR IGNORE INTO emergency_events (
       id, event_type, journey_id, location_record_id, status,

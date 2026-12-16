@@ -16,6 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@kavach/audit": "workspace:*",
+    "@kavach/auth": "workspace:*",
     "@kavach/shared-types": "workspace:*"
   }
 }

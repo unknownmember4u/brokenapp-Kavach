@@ -7,13 +7,35 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
+      includeAssets: ["icon.svg"],
       manifest: {
         name: "KAVACH Trusted Contact",
         short_name: "KAVACH",
         description: "Private trusted contact safety dashboard",
+        start_url: "/",
+        scope: "/",
         theme_color: "#0f172a",
         background_color: "#0f172a",
-        display: "standalone"
+        display: "standalone",
+        icons: [
+          {
+            src: "/icon.svg",
+            sizes: "192x192",
+            type: "image/svg+xml",
+            purpose: "any maskable"
+          }
+        ]
+      },
+      workbox: {
+        cleanupOutdatedCaches: true,
+        navigateFallbackDenylist: [/^\/api\//],
+        runtimeCaching: [
+          {
+            // Never cache location data, auth endpoints, SSE streams, or any API response.
+            urlPattern: /\/api\/.*/i,
+            handler: "NetworkOnly"
+          }
+        ]
       }
     })
   ],

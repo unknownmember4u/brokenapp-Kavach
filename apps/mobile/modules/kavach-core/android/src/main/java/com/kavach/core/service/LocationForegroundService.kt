@@ -16,6 +16,8 @@ import android.os.Looper
 import android.os.SystemClock
 import com.kavach.core.db.LocationRecordEntity
 import com.kavach.core.db.RecoveryEventEntity
+import com.kavach.core.db.UuidV7Generator
+import com.kavach.core.sync.SyncWorker
 import com.kavach.core.location.FusedLocationSource
 import com.kavach.core.location.PlatformLocationSource
 import com.kavach.core.location.RawLocationFix
@@ -183,7 +185,7 @@ class LocationForegroundService : Service() {
       val seq = runtime.dao.nextClientSeq()
       runtime.dao.insertLocationRecord(
         LocationRecordEntity(
-          id = UUID.randomUUID().toString(),
+          id = UuidV7Generator.generate(processed.rawFix.wallClockMs),
           clientSeq = seq,
           latitude = processed.rawFix.latitude,
           longitude = processed.rawFix.longitude,
@@ -202,6 +204,9 @@ class LocationForegroundService : Service() {
           pinnedByEmergency = false
         )
       )
+      if (runtime.tokenStore.getSession() != null) {
+        SyncWorker.enqueueImmediateSync(applicationContext)
+      }
     }
 
     val decision = runtime.scheduler.evaluate(

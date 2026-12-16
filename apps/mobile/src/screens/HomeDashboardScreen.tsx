@@ -61,7 +61,11 @@ export function HomeDashboardScreen({
       </View>
 
       {!snapshot.sharingEnabled ? (
-        <Pressable testID="enable-sharing-btn" style={styles.startBtn} onPress={handleEnableSharing}>
+        <Pressable
+          testID="enable-sharing-btn"
+          style={styles.startBtn}
+          onPress={handleEnableSharing}
+        >
           <Text style={styles.btnText}>Start Location Sharing</Text>
         </Pressable>
       ) : !confirmDisableStep ? (

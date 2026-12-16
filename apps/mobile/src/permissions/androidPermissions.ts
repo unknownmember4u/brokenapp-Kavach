@@ -74,7 +74,8 @@ export async function requestNotificationPermission(): Promise<PermissionStepRes
     return { granted: false, status: "unsupported", guidance: "Android-only permission" };
   }
 
-  const apiLevel = typeof Platform.Version === "number" ? Platform.Version : Number(Platform.Version);
+  const apiLevel =
+    typeof Platform.Version === "number" ? Platform.Version : Number(Platform.Version);
   if (apiLevel < 33) {
     return {
       granted: true,

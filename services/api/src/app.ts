@@ -1,29 +1,93 @@
+import { PassThrough } from "node:stream";
+import { createGunzip } from "node:zlib";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
-import { AuthorizationError } from "@kavach/auth";
-import { API_BASE_PATH } from "@kavach/contracts";
-import { buildServiceLiveness } from "@kavach/health";
-import type { ApiErrorEnvelope } from "@kavach/shared-types";
-import { healthResponseSchema } from "@kavach/validation";
-import Fastify, { type FastifyInstance } from "fastify";
+import { AuditService } from "@kavach/audit";
 import {
-  serializerCompiler,
-  validatorCompiler,
-  type ZodTypeProvider
-} from "fastify-type-provider-zod";
+  AuthService,
+  AuthorizationGuard,
+  DomainError,
+  JwtKeyManager,
+  hashSecret
+} from "@kavach/auth";
+import { ContactsService } from "@kavach/contacts";
+import { DeviceService, type DeviceApprovalVerifier } from "@kavach/devices";
+import { DeviceHealthService } from "@kavach/health";
+import { LocationService } from "@kavach/location";
+import type { ApiErrorEnvelope } from "@kavach/shared-types";
+import Fastify, { type FastifyInstance } from "fastify";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
+import type { Redis } from "ioredis";
+import { Pool } from "pg";
 import { ZodError } from "zod";
 import { parseEnv } from "./env.js";
+import { registerAuditRoutes } from "./routes/audit.js";
+import { createAuthenticateHook } from "./routes/auth-guard.js";
+import { registerAuthRoutes } from "./routes/auth.js";
+import { registerContactRoutes } from "./routes/contacts.js";
+import { registerDeviceRoutes } from "./routes/devices.js";
+import { registerHealthRoutes } from "./routes/health.js";
+import { registerLocationRoutes } from "./routes/locations.js";
+import { registerStreamRoutes } from "./routes/stream.js";
+import { registerUserRoutes } from "./routes/users.js";
+import { createMemoryRepositoryBundle } from "./storage/memory-store.js";
+import { createPostgresRepositoryBundle } from "./storage/postgres-store.js";
+import type { RepositoryBundle } from "./storage/types.js";
+import { SseHub } from "./stream/sse-hub.js";
 
 export interface BuildAppOptions {
   logger?: boolean;
   corsOrigins?: string[];
+  repositories?: RepositoryBundle;
+  pool?: Pool;
+  redis?: Redis;
+  provisioningSecret?: string;
+  provisioningSecretHash?: string;
+  jwtKeys?: JwtKeyManager;
+  rateLimitMax?: number;
+  authRateLimitMax?: number;
+  bodyLimitBytes?: number;
+  locationRetentionHours?: number;
+  locationStaleThresholdMs?: number;
+  approvalVerifier?: DeviceApprovalVerifier;
+}
+
+export interface KavachRuntimeContext {
+  repositories: RepositoryBundle;
+  jwtKeys: JwtKeyManager;
+  authService: AuthService;
+  deviceService: DeviceService;
+  contactsService: ContactsService;
+  locationService: LocationService;
+  healthService: DeviceHealthService;
+  auditService: AuditService;
+  authGuard: AuthorizationGuard;
+  sseHub: SseHub;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    kavach: KavachRuntimeContext;
+  }
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const env = parseEnv();
+  const bodyLimitBytes = options.bodyLimitBytes ?? env.BODY_LIMIT_BYTES;
+  const rateLimitMax = options.rateLimitMax ?? env.RATE_LIMIT_MAX;
+  const authRateLimitMax = options.authRateLimitMax ?? env.AUTH_RATE_LIMIT_MAX;
+
+  const allowedOrigins =
+    options.corsOrigins ??
+    (env.CORS_ORIGINS
+      ? env.CORS_ORIGINS.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []);
 
   const app = Fastify({
+    bodyLimit: bodyLimitBytes,
     logger: options.logger ?? {
       level: env.LOG_LEVEL,
       redact: {
@@ -33,6 +97,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "*.password",
           "*.refreshToken",
           "*.accessToken",
+          "*.provisioningSecret",
+          "*.invitationCode",
+          "*.manualCode",
+          "*.recoveryCode",
+          "*.approvalCode",
           "*.latitude",
           "*.longitude",
           "*.phoneNumber"
@@ -45,30 +114,219 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
+  // Decompress gzip request bodies with strict uncompressed byte limit (zip-bomb protection)
+  app.addHook("preParsing", async (request, _reply, payload) => {
+    const contentEncoding = request.headers["content-encoding"];
+    if (typeof contentEncoding !== "string" || contentEncoding.toLowerCase() !== "gzip") {
+      return payload;
+    }
+
+    const gunzip = createGunzip();
+    const out = Object.assign(new PassThrough(), { receivedEncodedLength: 0 });
+    let totalBytes = 0;
+
+    payload.on("data", (chunk: Buffer) => {
+      out.receivedEncodedLength += chunk.length;
+    });
+    payload.on("error", (err) => {
+      out.destroy(err);
+    });
+    gunzip.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > bodyLimitBytes) {
+        const err = Object.assign(new Error("Decompressed request body exceeds limit"), {
+          statusCode: 413
+        });
+        gunzip.destroy(err);
+        out.destroy(err);
+        return;
+      }
+      out.write(chunk);
+    });
+    gunzip.on("end", () => {
+      out.end();
+    });
+    gunzip.on("error", (err) => {
+      const wrapped = Object.assign(new Error("Malformed gzip payload"), {
+        statusCode: (err as { statusCode?: number }).statusCode ?? 400
+      });
+      out.destroy(wrapped);
+    });
+
+    payload.pipe(gunzip);
+    return out;
+  });
+
   await app.register(helmet, {
     contentSecurityPolicy: false
   });
 
   await app.register(cors, {
-    origin: options.corsOrigins ?? false,
+    origin:
+      allowedOrigins.length > 0
+        ? (origin, callback) => {
+            if (!origin || allowedOrigins.includes(origin)) {
+              callback(null, true);
+              return;
+            }
+            callback(null, false);
+          }
+        : false,
     credentials: true
   });
 
   await app.register(rateLimit, {
-    max: 120,
-    timeWindow: "1 minute"
+    max: rateLimitMax,
+    timeWindow: "1 minute",
+    ...(options.redis ? { redis: options.redis } : {})
+  });
+
+  let repositories: RepositoryBundle;
+  if (options.repositories) {
+    repositories = options.repositories;
+  } else if (options.pool) {
+    repositories = createPostgresRepositoryBundle(options.pool, options.redis);
+  } else if (env.DATABASE_URL) {
+    const pool = new Pool({ connectionString: env.DATABASE_URL });
+    repositories = createPostgresRepositoryBundle(pool, options.redis);
+  } else {
+    repositories = createMemoryRepositoryBundle();
+  }
+
+  let retiredPublicKeys: Array<{ kid: string; publicKeyPem: string }> = [];
+  if (env.JWT_RETIRED_PUBLIC_KEYS_JSON) {
+    try {
+      const parsed = JSON.parse(env.JWT_RETIRED_PUBLIC_KEYS_JSON) as Array<{
+        kid: string;
+        publicKeyPem: string;
+      }>;
+      if (Array.isArray(parsed)) {
+        retiredPublicKeys = parsed;
+      }
+    } catch {
+      throw new Error("Invalid JWT_RETIRED_PUBLIC_KEYS_JSON format");
+    }
+  }
+
+  const jwtKeys =
+    options.jwtKeys ??
+    new JwtKeyManager({
+      activeKid: env.JWT_ACTIVE_KID,
+      privateKeyPem: env.JWT_PRIVATE_KEY_PEM,
+      publicKeyPem: env.JWT_PUBLIC_KEY_PEM,
+      retiredPublicKeys
+    });
+
+  const provisioningSecretHash =
+    options.provisioningSecretHash ??
+    (options.provisioningSecret
+      ? hashSecret(options.provisioningSecret)
+      : (env.PROVISIONING_SECRET_HASH ??
+        (env.PROVISIONING_SECRET ? hashSecret(env.PROVISIONING_SECRET) : undefined)));
+
+  const auditService = new AuditService(repositories.auditRepo);
+  const authGuard = new AuthorizationGuard(repositories.relationshipLookup, auditService);
+  const sseHub = new SseHub(authGuard);
+
+  const sessionRevocationHook = {
+    async onSessionsRevoked(event: {
+      userId?: string;
+      deviceId?: string | null;
+      familyId?: string;
+      sessionId?: string;
+    }): Promise<void> {
+      await repositories.markSessionsRevokedCache?.(event);
+      sseHub.closeForRevokedSessions(event);
+    }
+  };
+
+  const authService = new AuthService(repositories.authRepo, jwtKeys, {
+    accessTokenTtlSeconds: env.ACCESS_TOKEN_TTL_SECONDS,
+    refreshTokenTtlSeconds: env.REFRESH_TOKEN_TTL_SECONDS,
+    provisioningSecretHash,
+    deviceLookup: repositories.deviceLookup,
+    audit: auditService,
+    revocationHook: sessionRevocationHook
+  });
+
+  const deviceService = new DeviceService(
+    repositories.deviceRepo,
+    repositories.authRepo,
+    authService,
+    {
+      audit: auditService,
+      revocationHook: sessionRevocationHook,
+      approvalVerifier: options.approvalVerifier
+    }
+  );
+
+  const contactsService = new ContactsService(repositories.contactsRepo, {
+    audit: auditService,
+    revocationHook: {
+      async onContactRevoked(event): Promise<void> {
+        if (event.contactUserId) {
+          await repositories.invalidateRelationshipCache?.(
+            event.primaryUserId,
+            event.contactUserId
+          );
+        }
+        sseHub.closeForRevokedContact(event.primaryUserId, event.contactUserId);
+      }
+    }
+  });
+
+  const locationService = new LocationService(
+    repositories.locationRepo,
+    authGuard,
+    repositories.deviceLookup,
+    repositories.subjectResolver,
+    {
+      staleThresholdMs: options.locationStaleThresholdMs ?? env.LOCATION_STALE_THRESHOLD_MS,
+      retentionHours: options.locationRetentionHours ?? env.LOCATION_RETENTION_HOURS,
+      audit: auditService,
+      eventHook: {
+        async onLocationUpdated(subjectUserId, latest): Promise<void> {
+          await sseHub.publishLocation(subjectUserId, latest);
+        }
+      }
+    }
+  );
+
+  const healthService = new DeviceHealthService(
+    repositories.healthRepo,
+    authGuard,
+    repositories.deviceLookup,
+    repositories.subjectResolver,
+    {
+      async onHealthUpdated(subjectUserId, snapshot): Promise<void> {
+        await sseHub.publishHealth(subjectUserId, snapshot);
+      }
+    }
+  );
+
+  app.decorate("kavach", {
+    repositories,
+    jwtKeys,
+    authService,
+    deviceService,
+    contactsService,
+    locationService,
+    healthService,
+    auditService,
+    authGuard,
+    sseHub
   });
 
   app.setErrorHandler((error, request, reply) => {
-    if (error instanceof AuthorizationError) {
+    if (error instanceof DomainError) {
       const payload: ApiErrorEnvelope = {
         error: {
-          code: "FORBIDDEN",
+          code: error.code,
           message: error.message,
           requestId: request.id
         }
       };
-      return reply.status(403).send(payload);
+      return reply.status(error.statusCode).send(payload);
     }
 
     if (error instanceof ZodError) {
@@ -82,10 +340,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return reply.status(400).send(payload);
     }
 
-    const statusCode =
-      typeof (error as { statusCode?: unknown }).statusCode === "number"
-        ? (error as { statusCode: number }).statusCode
-        : 500;
+    const errWithCode = error as { statusCode?: unknown; code?: unknown; message?: unknown };
+    const statusCode = typeof errWithCode.statusCode === "number" ? errWithCode.statusCode : 500;
+
+    if (statusCode === 400 || errWithCode.code === "FST_ERR_VALIDATION") {
+      const payload: ApiErrorEnvelope = {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Request validation failed",
+          requestId: request.id
+        }
+      };
+      return reply.status(400).send(payload);
+    }
+
+    if (statusCode === 413) {
+      const payload: ApiErrorEnvelope = {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Request payload exceeds size limit",
+          requestId: request.id
+        }
+      };
+      return reply.status(413).send(payload);
+    }
 
     if (statusCode === 429) {
       const payload: ApiErrorEnvelope = {
@@ -120,17 +398,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return reply.status(404).send(payload);
   });
 
-  app.withTypeProvider<ZodTypeProvider>().route({
-    method: "GET",
-    url: `${API_BASE_PATH}/health`,
-    schema: {
-      response: {
-        200: healthResponseSchema
-      }
-    },
-    handler: async () => {
-      return buildServiceLiveness();
-    }
+  const authenticate = createAuthenticateHook(authService);
+  registerHealthRoutes(app, healthService, authenticate);
+  registerAuthRoutes(app, authService, authenticate, authRateLimitMax);
+  registerUserRoutes(app, authService, authenticate);
+  registerDeviceRoutes(app, deviceService, authenticate);
+  registerContactRoutes(app, contactsService, authenticate, authRateLimitMax);
+  registerLocationRoutes(app, locationService, authenticate);
+  registerAuditRoutes(app, auditService, authenticate);
+  registerStreamRoutes(app, authGuard, repositories.subjectResolver, sseHub, authenticate);
+
+  app.addHook("onClose", async () => {
+    sseHub.closeAll();
+    await repositories.close();
   });
 
   return app;

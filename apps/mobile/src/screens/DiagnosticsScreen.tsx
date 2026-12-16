@@ -99,14 +99,18 @@ export function DiagnosticsScreen({ snapshot, onRefresh, onBack }: DiagnosticsSc
             <Text style={styles.line}>Decision: {benchReport.selectedStrategy}</Text>
           </View>
         ) : (
-          <Text style={styles.line}>Tap above on the real device to record P-16 insert timings.</Text>
+          <Text style={styles.line}>
+            Tap above on the real device to record P-16 insert timings.
+          </Text>
         )}
       </View>
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Recent Native Recovery Events</Text>
         {snapshot.recentRecoveryEvents.length === 0 ? (
-          <Text style={styles.line}>No boot, update, or watchdog recovery events recorded yet.</Text>
+          <Text style={styles.line}>
+            No boot, update, or watchdog recovery events recorded yet.
+          </Text>
         ) : (
           snapshot.recentRecoveryEvents.map((ev) => (
             <Text key={ev.id} style={styles.line}>

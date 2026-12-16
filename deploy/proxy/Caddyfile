@@ -1,14 +1,30 @@
 {$KAVACH_DOMAIN:localhost} {
   encode zstd gzip
 
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    -Server
+  }
+
   handle /api/* {
+    header Cache-Control "no-store, no-cache, must-revalidate, private"
     reverse_proxy api:3000 {
       flush_interval -1
     }
   }
 
+  handle /sw.js {
+    header Cache-Control "no-cache, no-store, must-revalidate"
+    root * /srv/dashboard
+    file_server
+  }
+
   handle {
-    respond "KAVACH Dashboard served here in production" 200
+    root * /srv/dashboard
+    try_files {path} /index.html
+    file_server
   }
 }
-

@@ -16,6 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@kavach/shared-types": "workspace:*"
+    "@kavach/audit": "workspace:*",
+    "@kavach/shared-types": "workspace:*",
+    "@node-rs/argon2": "^2.2.2"
   }
 }

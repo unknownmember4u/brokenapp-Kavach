@@ -1,16 +1,25 @@
 import {
   apiErrorEnvelopeSchema,
+  auditEventSchema,
+  auditEventsResponseSchema,
   authLoginSchema,
+  authLogoutSchema,
+  authProvisionCeremonySchema,
+  authProvisionResponseSchema,
   authProvisionSchema,
   authRefreshSchema,
   authTokenPairSchema,
   batchLocationItemResultSchema,
+  contactConfirmSchema,
   contactInvitationAcceptSchema,
+  contactInvitationCreateResponseSchema,
   contactInvitationCreateSchema,
   deviceHealthHeartbeatSchema,
   deviceHeartbeatSchema,
   deviceMetadataSchema,
   deviceRegisterSchema,
+  deviceReplaceResponseSchema,
+  deviceReplaceSchema,
   emergencyEventCreateSchema,
   emergencyEventResponseSchema,
   emergencyResolveSchema,
@@ -29,7 +38,9 @@ import {
   routingEstimateRequestSchema,
   routingEstimateResponseSchema,
   routingProviderStatusSchema,
-  trustedContactSummarySchema
+  trustedContactListResponseSchema,
+  trustedContactSummarySchema,
+  userProfileSchema
 } from "@kavach/validation";
 import { z } from "zod";
 
@@ -57,16 +68,27 @@ export const OPENAPI_SCHEMA_REGISTRY = {
   PaginationMeta: paginationMetaSchema,
   EmptyAckResponse: emptyAckResponseSchema,
   HealthResponse: healthResponseSchema,
-  AuthProvisionRequest: authProvisionSchema,
+  AuthProvisionRequest: authProvisionCeremonySchema,
+  AuthProvisionAccountRequest: authProvisionSchema,
+  AuthProvisionResponse: authProvisionResponseSchema,
   AuthLoginRequest: authLoginSchema,
   AuthRefreshRequest: authRefreshSchema,
+  AuthLogoutRequest: authLogoutSchema,
   AuthTokenPair: authTokenPairSchema,
+  UserProfile: userProfileSchema,
   DeviceRegisterRequest: deviceRegisterSchema,
   DeviceMetadata: deviceMetadataSchema,
+  DeviceReplaceRequest: deviceReplaceSchema,
+  DeviceReplaceResponse: deviceReplaceResponseSchema,
   DeviceHeartbeatRequest: deviceHeartbeatSchema,
   ContactInvitationCreateRequest: contactInvitationCreateSchema,
+  ContactInvitationCreateResponse: contactInvitationCreateResponseSchema,
   ContactInvitationAcceptRequest: contactInvitationAcceptSchema,
+  ContactConfirmRequest: contactConfirmSchema,
   TrustedContactSummary: trustedContactSummarySchema,
+  TrustedContactListResponse: trustedContactListResponseSchema,
+  AuditEvent: auditEventSchema,
+  AuditEventsResponse: auditEventsResponseSchema,
   LocationRecordInput: locationRecordInputSchema,
   LocationBatchIngestRequest: locationBatchIngestSchema,
   BatchLocationItemResult: batchLocationItemResultSchema,
@@ -91,7 +113,7 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
   {
     id: "auth.provision",
     tag: "Authentication",
-    summary: "Private provisioning for primary user or trusted contact account",
+    summary: "One-time private provisioning for primary user and trusted contact",
     method: "POST",
     path: "/api/v1/auth/provision",
     requiresAuth: false,
@@ -99,7 +121,7 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: false,
     supportsIdempotencyKeyHeader: true,
     requestSchema: "AuthProvisionRequest",
-    responseSchema: "AuthTokenPair"
+    responseSchema: "AuthProvisionResponse"
   },
   {
     id: "auth.login",
@@ -138,6 +160,20 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: true,
     responseSchema: "EmptyAckResponse"
+  },
+
+  // Users
+  {
+    id: "users.me",
+    tag: "Users",
+    summary: "Retrieve authenticated user profile",
+    method: "GET",
+    path: "/api/v1/users/me",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "UserProfile"
   },
 
   // Device Management
@@ -191,6 +227,19 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     supportsIdempotencyKeyHeader: true,
     responseSchema: "EmptyAckResponse"
   },
+  {
+    id: "devices.replace",
+    tag: "Devices",
+    summary: "Replace active device with password and recovery/approval verification",
+    method: "POST",
+    path: "/api/v1/devices/replace",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: false,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "DeviceReplaceRequest",
+    responseSchema: "DeviceReplaceResponse"
+  },
 
   // Trusted Contacts
   {
@@ -204,12 +253,12 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: false,
     supportsIdempotencyKeyHeader: true,
     requestSchema: "ContactInvitationCreateRequest",
-    responseSchema: "TrustedContactSummary"
+    responseSchema: "ContactInvitationCreateResponse"
   },
   {
     id: "contacts.accept",
     tag: "Contacts",
-    summary: "Accept trusted contact pairing invitation",
+    summary: "Trusted contact accepts pairing invitation with QR secret or short code",
     method: "POST",
     path: "/api/v1/contacts/invitations/:id/accept",
     requiresAuth: true,
@@ -220,16 +269,29 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     responseSchema: "TrustedContactSummary"
   },
   {
+    id: "contacts.confirm",
+    tag: "Contacts",
+    summary: "Primary user explicitly confirms accepted pairing to activate access",
+    method: "POST",
+    path: "/api/v1/contacts/:id/confirm",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "ContactConfirmRequest",
+    responseSchema: "TrustedContactSummary"
+  },
+  {
     id: "contacts.list",
     tag: "Contacts",
-    summary: "Get active or pending trusted contact relationship",
+    summary: "Get active or pending trusted contact relationships",
     method: "GET",
     path: "/api/v1/contacts",
     requiresAuth: true,
     requiresTrustedContactCheck: false,
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: false,
-    responseSchema: "TrustedContactSummary"
+    responseSchema: "TrustedContactListResponse"
   },
   {
     id: "contacts.revoke",
@@ -479,6 +541,21 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: false,
     responseSchema: "DeviceHealthHeartbeatRequest"
+  },
+
+  // Audit
+  {
+    id: "audit.list",
+    tag: "Audit",
+    summary: "List redacted security audit events for authenticated user",
+    method: "GET",
+    path: "/api/v1/audit/events",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    paginated: true,
+    responseSchema: "AuditEventsResponse"
   },
 
   // Real-time stream & service liveness

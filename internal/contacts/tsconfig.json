@@ -5,12 +5,13 @@
     "moduleResolution": "NodeNext",
     "rootDir": "src",
     "outDir": "dist",
-    "composite": true
+    "composite": true,
+    "types": ["node"]
   },
   "references": [
-    {
-      "path": "../../packages/shared-types"
-    }
+    { "path": "../../packages/shared-types" },
+    { "path": "../audit" },
+    { "path": "../auth" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "dist"]

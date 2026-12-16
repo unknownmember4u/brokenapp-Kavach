@@ -1,0 +1,43 @@
+{
+  "recordedAt": "2026-12-16T06:50:49.051Z",
+  "nodeVersion": "v22.24.0",
+  "platform": "linux",
+  "arch": "x64",
+  "argon2id": {
+    "params": {
+      "algorithm": "argon2id",
+      "memoryCostKiB": 19456,
+      "timeCost": 2,
+      "parallelism": 1
+    },
+    "iterations": 20,
+    "hashMs": {
+      "p50": 13.215,
+      "p95": 16.972,
+      "max": 28.112
+    },
+    "verifyMs": {
+      "p50": 12.932,
+      "p95": 18.841,
+      "max": 20.459
+    }
+  },
+  "ingestion": {
+    "budgetId": "P-17",
+    "targetP95Ms": 100,
+    "passesP17Budget": true,
+    "storageBackend": "MemoryStore (PostgreSQL daemon unavailable in local environment)",
+    "totalRequests": 200,
+    "batchSize": 25,
+    "totalLocationsIngested": 5000,
+    "concurrency": 10,
+    "totalDurationMs": 667.74,
+    "throughputLocationsPerSec": 7487.9,
+    "latencyMs": {
+      "p50": 30.181,
+      "p95": 48.247,
+      "p99": 62.493,
+      "max": 69.227
+    }
+  }
+}

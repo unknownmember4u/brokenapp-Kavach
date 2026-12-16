@@ -67,6 +67,18 @@ data class RecoveryEventEntity(
   val wallClockMs: Long
 )
 
+data class OutboxItemEntity(
+  val id: String,
+  val type: String,
+  val priority: Int,
+  val payload: String,
+  val status: String,
+  val retryCount: Int,
+  val nextAttemptAtElapsedMs: Long,
+  val createdAtWallMs: Long,
+  val expiresAtWallMs: Long
+)
+
 /**
  * Thread-safe DAO layer owning all writes to KAVACH's local SQLite database.
  * Uses WAL, explicit transactions, and deterministic retention cleanup.
@@ -168,6 +180,136 @@ class KavachDatabaseDao(
     val db = helper.readableDatabase
     db.rawQuery("SELECT COUNT(*) FROM location_records", null).use { c ->
       return if (c.moveToFirst()) c.getLong(0) else 0L
+    }
+  }
+
+  fun getUnsyncedLocationCount(): Long {
+    val db = helper.readableDatabase
+    db.rawQuery(KavachSqlStatements.COUNT_UNSYNCED_LOCATIONS, null).use { c ->
+      return if (c.moveToFirst()) c.getLong(0) else 0L
+    }
+  }
+
+  fun getUnsyncedLocations(limit: Int = 50): List<LocationRecordEntity> {
+    val db = helper.readableDatabase
+    val list = mutableListOf<LocationRecordEntity>()
+    db.rawQuery(
+      KavachSqlStatements.SELECT_UNSYNCED_LOCATIONS,
+      arrayOf(limit.coerceIn(1, 100).toString())
+    ).use { c ->
+      while (c.moveToNext()) {
+        list.add(
+          LocationRecordEntity(
+            id = c.getString(0),
+            clientSeq = c.getLong(1),
+            latitude = c.getDouble(2),
+            longitude = c.getDouble(3),
+            accuracy = c.getDouble(4),
+            altitude = if (c.isNull(5)) null else c.getDouble(5),
+            speed = if (c.isNull(6)) null else c.getDouble(6),
+            bearing = if (c.isNull(7)) null else c.getDouble(7),
+            provider = c.getString(8),
+            isMock = c.getInt(9) != 0,
+            qualityState = c.getString(10),
+            batteryLevel = c.getInt(11),
+            networkStatus = c.getString(12),
+            elapsedRealtimeMs = c.getLong(13),
+            wallClockMs = c.getLong(14),
+            synced = c.getInt(15) != 0,
+            pinnedByEmergency = c.getInt(16) != 0
+          )
+        )
+      }
+    }
+    return list
+  }
+
+  /**
+   * Updates `synced` state for a batch of location IDs (1 = synced, -1 = permanently rejected).
+   */
+  fun markLocationsSyncStatus(ids: List<String>, statusCode: Int) {
+    if (ids.isEmpty()) return
+    inTransaction { db ->
+      db.compileStatement("UPDATE location_records SET synced = ? WHERE id = ?").use { stmt ->
+        for (id in ids) {
+          stmt.clearBindings()
+          stmt.bindLong(1, statusCode.toLong())
+          stmt.bindString(2, id)
+          stmt.executeUpdateDelete()
+        }
+      }
+    }
+  }
+
+  fun setLastSyncWallMs(wallMs: Long, elapsedMs: Long) {
+    setConfigValue(CONFIG_LAST_SYNC_WALL_MS, wallMs.toString(), elapsedMs)
+  }
+
+  fun setServerClockSkewMs(skewMs: Long, elapsedMs: Long) {
+    setConfigValue(CONFIG_SERVER_CLOCK_SKEW_MS, skewMs.toString(), elapsedMs)
+  }
+
+  fun getServerClockSkewMs(): Long {
+    return getConfigValue(CONFIG_SERVER_CLOCK_SKEW_MS)?.toLongOrNull() ?: 0L
+  }
+
+  fun enqueueOutboxItem(item: OutboxItemEntity) {
+    inTransaction { db ->
+      db.execSQL(
+        KavachSqlStatements.UPSERT_OUTBOX_ITEM,
+        arrayOf<Any>(
+          item.id,
+          item.type,
+          item.priority,
+          item.payload,
+          item.status,
+          item.retryCount,
+          item.nextAttemptAtElapsedMs,
+          item.createdAtWallMs,
+          item.expiresAtWallMs
+        )
+      )
+    }
+  }
+
+  fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int = 50): List<OutboxItemEntity> {
+    val db = helper.readableDatabase
+    val items = mutableListOf<OutboxItemEntity>()
+    db.rawQuery(
+      KavachSqlStatements.SELECT_READY_OUTBOX_ITEMS,
+      arrayOf(nowElapsedMs.toString(), nowWallMs.toString(), limit.coerceIn(1, 100).toString())
+    ).use { c ->
+      while (c.moveToNext()) {
+        items.add(
+          OutboxItemEntity(
+            id = c.getString(0),
+            type = c.getString(1),
+            priority = c.getInt(2),
+            payload = c.getString(3),
+            status = c.getString(4),
+            retryCount = c.getInt(5),
+            nextAttemptAtElapsedMs = c.getLong(6),
+            createdAtWallMs = c.getLong(7),
+            expiresAtWallMs = c.getLong(8)
+          )
+        )
+      }
+    }
+    return items
+  }
+
+  fun markOutboxRetry(id: String, nextRetryCount: Int, nextAttemptAtElapsedMs: Long) {
+    inTransaction { db ->
+      db.execSQL(
+        "UPDATE outbox SET retry_count = ?, next_attempt_at = ? WHERE id = ?",
+        arrayOf<Any>(nextRetryCount, nextAttemptAtElapsedMs, id)
+      )
+    }
+  }
+
+  fun markOutboxStatus(id: String, status: String) {
+    inTransaction { db ->
+      db.execSQL("UPDATE outbox SET status = ? WHERE id = ?", arrayOf<Any>(status, id))
     }
   }
 
@@ -384,6 +526,7 @@ class KavachDatabaseDao(
     const val CONFIG_SHARING_ENABLED = "sharing_enabled"
     const val CONFIG_ACTIVE_JOURNEY_ID = "active_journey_id"
     const val CONFIG_LAST_SYNC_WALL_MS = "last_sync_wall_ms"
+    const val CONFIG_SERVER_CLOCK_SKEW_MS = "server_clock_skew_ms"
     const val CONFIG_SERVICE_HEARTBEAT_ELAPSED_MS = "service_heartbeat_elapsed_ms"
   }
 }
