@@ -124,6 +124,7 @@ interface KavachCoreNativeModule {
   openBatteryOptimizationSettings(): boolean;
   configureApiBaseUrl?(baseUrl: string): boolean;
   getSessionStatus?(): NativeSessionStatus;
+  getTileAuthHeader?(): string | null;
   loginNative?(
     phoneNumber: string,
     password: string,
@@ -235,6 +236,10 @@ const KavachCore = {
 
   configureApiBaseUrl(baseUrl: string): boolean {
     return nativeModule?.configureApiBaseUrl ? nativeModule.configureApiBaseUrl(baseUrl) : false;
+  },
+
+  getTileAuthHeader(): string | null {
+    return nativeModule?.getTileAuthHeader ? nativeModule.getTileAuthHeader() : null;
   },
 
   getSessionStatus(): NativeSessionStatus {

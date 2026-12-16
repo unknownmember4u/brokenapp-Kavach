@@ -4,16 +4,20 @@ import { SafeAreaView, StyleSheet, Text, View } from "react-native";
 import KavachCore, { type NativeCoreStateSnapshot } from "../modules/kavach-core";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen";
 import { HomeDashboardScreen } from "./screens/HomeDashboardScreen";
+import { LiveLocationScreen } from "./screens/LiveLocationScreen";
 import { MapFeasibilityScreen } from "./screens/MapFeasibilityScreen";
+import { OfflineMapsScreen } from "./screens/OfflineMapsScreen";
 import { OnboardingScreen } from "./screens/OnboardingScreen";
 
-type ScreenRoute = "onboarding" | "home" | "diagnostics" | "map_spike";
+type ScreenRoute =
+  "onboarding" | "home" | "live_map" | "offline_maps" | "diagnostics" | "map_spike";
 
 export function App() {
   const pingResult = KavachCore.ping();
   const [route, setRoute] = useState<ScreenRoute>(() =>
     KavachCore.isOnboardingCompleted() ? "home" : "onboarding"
   );
+  const [offlineMapMode, setOfflineMapMode] = useState(false);
   const [snapshot, setSnapshot] = useState<NativeCoreStateSnapshot>(() =>
     KavachCore.getCurrentState()
   );
@@ -51,6 +55,20 @@ export function App() {
             setRoute("home");
           }}
         />
+      ) : route === "live_map" ? (
+        <LiveLocationScreen
+          snapshot={snapshot}
+          offlineMode={offlineMapMode}
+          onToggleOfflineMode={() => setOfflineMapMode((prev) => !prev)}
+          onOpenOfflinePacks={() => setRoute("offline_maps")}
+          onBack={() => setRoute("home")}
+        />
+      ) : route === "offline_maps" ? (
+        <OfflineMapsScreen
+          offlineMode={offlineMapMode}
+          onToggleOfflineMode={() => setOfflineMapMode((prev) => !prev)}
+          onBack={() => setRoute("home")}
+        />
       ) : route === "diagnostics" ? (
         <DiagnosticsScreen
           snapshot={snapshot}
@@ -63,6 +81,11 @@ export function App() {
         <HomeDashboardScreen
           snapshot={snapshot}
           onToggleSharing={handleToggleSharing}
+          onOpenLiveMap={() => {
+            refreshState();
+            setRoute("live_map");
+          }}
+          onOpenOfflineMaps={() => setRoute("offline_maps")}
           onOpenDiagnostics={() => {
             refreshState();
             setRoute("diagnostics");

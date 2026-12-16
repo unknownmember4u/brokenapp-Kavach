@@ -151,6 +151,17 @@ class KavachCoreModule : Module() {
       )
     }
 
+    Function("getTileAuthHeader") {
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val session = runtime.tokenStore.getSession()
+      if (session != null && session.accessToken.isNotBlank()) {
+        "Bearer ${session.accessToken}"
+      } else {
+        null
+      }
+    }
+
     AsyncFunction("loginNative") { phoneNumber: String, password: String, deviceName: String ->
       val ctx = requireContext()
       val runtime = KavachCoreRuntime.getInstance(ctx)

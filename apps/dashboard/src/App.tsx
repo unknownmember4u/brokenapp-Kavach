@@ -1,4 +1,8 @@
-import type { TrustedContactSummary } from "@kavach/shared-types";
+import type {
+  DeviceHealthSnapshot,
+  PresenceSnapshot,
+  TrustedContactSummary
+} from "@kavach/shared-types";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DashboardApiError,
@@ -9,6 +13,7 @@ import {
   type LatestLocationView
 } from "./apiClient.js";
 import { describeLocationFreshness } from "./locationStatus.js";
+import type { DashboardMapTheme } from "./MapPanel.js";
 
 const LazyMapPanel = lazy(() => import("./MapPanel.js"));
 
@@ -30,12 +35,19 @@ export function App() {
   const [pairingMessage, setPairingMessage] = useState<string | null>(null);
 
   const [latestLocation, setLatestLocation] = useState<LatestLocationView | null>(null);
+  const [latestHealth, setLatestHealth] = useState<DeviceHealthSnapshot | null>(null);
+  const [presence, setPresence] = useState<PresenceSnapshot | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [streamActive, setStreamActive] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<"disconnected" | "connected" | "reconnecting">(
+    "disconnected"
+  );
   const [showMap, setShowMap] = useState(false);
+  const [mapTheme, setMapTheme] = useState<DashboardMapTheme>("day");
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const lastEventIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const handleInstallPrompt = (event: Event) => {
@@ -83,6 +95,7 @@ export function App() {
     if (!session || !streamActive) {
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      setStreamStatus("disconnected");
       return;
     }
 
@@ -93,49 +106,83 @@ export function App() {
     streamAbortRef.current = controller;
 
     void (async () => {
-      try {
-        const current = client.getSession();
-        if (!current) return;
-        const response = await fetch(
-          `/api/v1/stream?subjectUserId=${encodeURIComponent(activeContact.primaryUserId)}`,
-          {
-            headers: { Authorization: `Bearer ${current.accessToken}` },
-            cache: "no-store",
-            signal: controller.signal
+      let attempt = 0;
+      while (!controller.signal.aborted) {
+        try {
+          const current = client.getSession();
+          if (!current) return;
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${current.accessToken}`
+          };
+          if (lastEventIdRef.current) {
+            headers["Last-Event-ID"] = lastEventIdRef.current;
           }
-        );
-        if (!response.ok || !response.body) {
-          setStreamActive(false);
-          return;
-        }
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (!controller.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
-          buffer = frames.pop() ?? "";
-          for (const frame of frames) {
-            const eventLine = frame.split("\n").find((l) => l.startsWith("event:"));
-            const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
-            const eventName = eventLine?.slice("event:".length).trim();
-            const rawData = dataLine?.slice("data:".length).trim();
-            if (eventName === "location.updated" && rawData) {
-              setLatestLocation(JSON.parse(rawData) as LatestLocationView);
-              setLocationError(null);
-            } else if (eventName === "revoked") {
-              setLatestLocation(null);
-              setLocationError("Access revoked by primary user");
-              setStreamActive(false);
-              await refreshContactsAndLocation();
-              return;
+
+          const response = await fetch(
+            `/api/v1/stream?subjectUserId=${encodeURIComponent(activeContact.primaryUserId)}`,
+            {
+              headers,
+              cache: "no-store",
+              signal: controller.signal
+            }
+          );
+          if (response.status === 401 || response.status === 403) {
+            setStreamActive(false);
+            setStreamStatus("disconnected");
+            return;
+          }
+          if (!response.ok || !response.body) {
+            throw new Error(`Stream status ${response.status}`);
+          }
+
+          attempt = 0;
+          setStreamStatus("connected");
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (!controller.signal.aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() ?? "";
+            for (const frame of frames) {
+              const idLine = frame.split("\n").find((l) => l.startsWith("id:"));
+              const eventLine = frame.split("\n").find((l) => l.startsWith("event:"));
+              const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+              const eventId = idLine?.slice("id:".length).trim();
+              if (eventId) lastEventIdRef.current = eventId;
+
+              const eventName = eventLine?.slice("event:".length).trim();
+              const rawData = dataLine?.slice("data:".length).trim();
+              if (eventName === "location.updated" && rawData) {
+                setLatestLocation(JSON.parse(rawData) as LatestLocationView);
+                setLocationError(null);
+              } else if (eventName === "health.updated" && rawData) {
+                setLatestHealth(JSON.parse(rawData) as DeviceHealthSnapshot);
+              } else if (eventName === "presence.updated" && rawData) {
+                setPresence(JSON.parse(rawData) as PresenceSnapshot);
+              } else if (eventName === "revoked") {
+                setLatestLocation(null);
+                setLatestHealth(null);
+                setPresence(null);
+                setLocationError("Access revoked by primary user");
+                setStreamActive(false);
+                setStreamStatus("disconnected");
+                await refreshContactsAndLocation();
+                return;
+              }
             }
           }
+        } catch {
+          if (controller.signal.aborted) return;
         }
-      } catch {
-        // Ignore abort errors
+
+        if (controller.signal.aborted) return;
+        setStreamStatus("reconnecting");
+        attempt += 1;
+        const backoffMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
     })();
 
@@ -185,12 +232,15 @@ export function App() {
     setSession(null);
     setContacts([]);
     setLatestLocation(null);
+    setLatestHealth(null);
+    setPresence(null);
   };
 
   const locSummary = latestLocation ? formatLocationSummary(latestLocation) : null;
   const freshness = describeLocationFreshness(
     locSummary ? locSummary.ageSeconds : null,
-    latestLocation ? latestLocation.accuracy : null
+    latestLocation ? latestLocation.accuracy : null,
+    latestLocation?.isMock ?? false
   );
   const activeContact = contacts.find((c) => c.status === "active") ?? null;
   const pendingContact = contacts.find((c) => c.status === "pending") ?? null;
@@ -199,7 +249,7 @@ export function App() {
     <main
       style={{
         fontFamily: "system-ui, sans-serif",
-        maxWidth: 720,
+        maxWidth: 780,
         margin: "0 auto",
         padding: "1.5rem",
         color: "#0f172a"
@@ -306,8 +356,7 @@ export function App() {
             }}
           >
             <div style={{ fontSize: "0.875rem" }}>
-              <strong>Role:</strong> {session.role} · <strong>Device:</strong>{" "}
-              {session.deviceId ?? "unregistered"}
+              <strong>Role:</strong> {session.role} · <strong>Stream:</strong> {streamStatus}
             </div>
             <button
               type="button"
@@ -332,12 +381,6 @@ export function App() {
               <div>
                 <p style={{ margin: "0 0 0.5rem" }}>
                   <strong>Status:</strong> Active ({activeContact.relationship})
-                </p>
-                <p style={{ margin: "0 0 0.5rem", fontSize: "0.875rem", color: "#475569" }}>
-                  Scopes: location={String(activeContact.permissionScope.liveLocation)}, journey=
-                  {String(activeContact.permissionScope.journeyStatus)}, emergency=
-                  {String(activeContact.permissionScope.emergencyAlerts)}, health=
-                  {String(activeContact.permissionScope.deviceHealth)}
                 </p>
                 <button
                   type="button"
@@ -365,27 +408,21 @@ export function App() {
                 onSubmit={(e) => void handleAcceptPairing(e)}
                 style={{ display: "grid", gap: "0.6rem" }}
               >
-                <label style={{ display: "grid", gap: "0.25rem" }}>
-                  <span>Invitation ID (blank if pasting full kavach://pair QR URI)</span>
-                  <input
-                    type="text"
-                    value={invitationId}
-                    onChange={(e) => setInvitationId(e.target.value)}
-                    placeholder="019..."
-                    style={{ padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
-                  />
-                </label>
-                <label style={{ display: "grid", gap: "0.25rem" }}>
-                  <span>Manual Pairing Code or QR Payload</span>
-                  <input
-                    type="text"
-                    value={pairingCode}
-                    onChange={(e) => setPairingCode(e.target.value)}
-                    required
-                    placeholder="ABCD-EFGH or kavach://pair?..."
-                    style={{ padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
-                  />
-                </label>
+                <input
+                  type="text"
+                  value={invitationId}
+                  onChange={(e) => setInvitationId(e.target.value)}
+                  placeholder="Invitation ID (blank for kavach://pair QR URI)"
+                  style={{ padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                />
+                <input
+                  type="text"
+                  value={pairingCode}
+                  onChange={(e) => setPairingCode(e.target.value)}
+                  required
+                  placeholder="Manual Code or kavach://pair?..."
+                  style={{ padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                />
                 <button
                   type="submit"
                   style={{
@@ -456,6 +493,12 @@ export function App() {
             <p style={{ margin: "0.75rem 0 0.25rem" }}>
               <strong>Freshness:</strong> <span>{freshness.badgeText}</span>
             </p>
+            {freshness.warningText ? (
+              <p style={{ margin: "0.25rem 0", fontSize: "0.85rem", color: "#b45309" }}>
+                {freshness.warningText}
+              </p>
+            ) : null}
+
             {latestLocation && locSummary ? (
               <dl
                 style={{
@@ -468,24 +511,21 @@ export function App() {
               >
                 <dt style={{ fontWeight: 600 }}>Coordinates</dt>
                 <dd style={{ margin: 0 }}>{locSummary.coordsText}</dd>
-                <dt style={{ fontWeight: 600 }}>Accuracy</dt>
-                <dd style={{ margin: 0 }}>{locSummary.accuracyLabel}</dd>
-                <dt style={{ fontWeight: 600 }}>Recorded At</dt>
-                <dd style={{ margin: 0 }}>{latestLocation.recordedAt}</dd>
-                <dt style={{ fontWeight: 600 }}>Received At</dt>
-                <dd style={{ margin: 0 }}>{latestLocation.receivedAt}</dd>
+                <dt style={{ fontWeight: 600 }}>Accuracy / GPS</dt>
+                <dd style={{ margin: 0 }}>
+                  {locSummary.accuracyLabel} · {freshness.state}
+                </dd>
                 <dt style={{ fontWeight: 600 }}>Battery / Network</dt>
                 <dd style={{ margin: 0 }}>
-                  {latestLocation.batteryLevel}% · {latestLocation.networkStatus}
+                  {latestHealth?.batteryLevel ?? latestLocation.batteryLevel}% ·{" "}
+                  {latestHealth?.networkStatus ?? latestLocation.networkStatus}
                 </dd>
-                {latestLocation.isMock ? (
-                  <>
-                    <dt style={{ fontWeight: 600, color: "#b91c1c" }}>Mock Warning</dt>
-                    <dd style={{ margin: 0, color: "#b91c1c" }}>
-                      Reported as mock location by device
-                    </dd>
-                  </>
-                ) : null}
+                <dt style={{ fontWeight: 600 }}>Presence</dt>
+                <dd style={{ margin: 0 }}>{presence ? presence.status : "awaiting stream"}</dd>
+                <dt style={{ fontWeight: 600 }}>Recorded / Received</dt>
+                <dd style={{ margin: 0 }}>
+                  {latestLocation.recordedAt} / {latestLocation.receivedAt}
+                </dd>
               </dl>
             ) : (
               <p style={{ margin: "0.5rem 0 0", fontSize: "0.875rem", color: "#64748b" }}>
@@ -494,7 +534,31 @@ export function App() {
             )}
           </section>
 
-          <div style={{ marginTop: "1rem" }}>
+          <section
+            style={{
+              marginTop: "1rem",
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "0.75rem"
+            }}
+          >
+            <div style={{ padding: "0.9rem", background: "#f8fafc", borderRadius: 8 }}>
+              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>Journey Status (Phase 4)</h3>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
+                No active journey. Destination monitoring & ETA appear here in Phase 4.
+              </p>
+            </div>
+            <div style={{ padding: "0.9rem", background: "#f8fafc", borderRadius: 8 }}>
+              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>
+                Emergency Status (Phase 7)
+              </h3>
+              <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
+                No active SOS or delay escalation events.
+              </p>
+            </div>
+          </section>
+
+          <div style={{ marginTop: "1rem", display: "flex", gap: "0.5rem" }}>
             <button
               type="button"
               onClick={() => setShowMap((prev) => !prev)}
@@ -509,11 +573,31 @@ export function App() {
             >
               {showMap ? "Hide Map" : "Load Live Map (MapLibre GL JS)"}
             </button>
+            {showMap ? (
+              <button
+                type="button"
+                onClick={() => setMapTheme((prev) => (prev === "day" ? "lowlight" : "day"))}
+                style={{
+                  padding: "0.6rem 1rem",
+                  borderRadius: 6,
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  cursor: "pointer"
+                }}
+              >
+                Theme: {mapTheme === "day" ? "Day" : "Low-Light"}
+              </button>
+            ) : null}
           </div>
 
           {showMap ? (
             <Suspense fallback={<p style={{ marginTop: "1rem" }}>Loading map engine…</p>}>
-              <LazyMapPanel />
+              <LazyMapPanel
+                location={latestLocation}
+                displayStatus={freshness.displayStatus}
+                accessToken={session.accessToken}
+                theme={mapTheme}
+              />
             </Suspense>
           ) : null}
         </>

@@ -5,6 +5,8 @@ import type { NativeCoreStateSnapshot } from "../../modules/kavach-core";
 interface HomeDashboardScreenProps {
   snapshot: NativeCoreStateSnapshot;
   onToggleSharing: (enabled: boolean) => void;
+  onOpenLiveMap: () => void;
+  onOpenOfflineMaps: () => void;
   onOpenDiagnostics: () => void;
   onOpenMapSpike: () => void;
   onRevisitOnboarding: () => void;
@@ -13,6 +15,8 @@ interface HomeDashboardScreenProps {
 export function HomeDashboardScreen({
   snapshot,
   onToggleSharing,
+  onOpenLiveMap,
+  onOpenOfflineMaps,
   onOpenDiagnostics,
   onOpenMapSpike,
   onRevisitOnboarding
@@ -130,6 +134,15 @@ export function HomeDashboardScreen({
           Network (OS state only): {snapshot.health.connectivityState} · Warnings:{" "}
           {snapshot.health.warnings.length}
         </Text>
+      </View>
+
+      <View style={styles.navRow}>
+        <Pressable testID="open-live-map-btn" style={styles.navBtn} onPress={onOpenLiveMap}>
+          <Text style={styles.navBtnText}>Live Map</Text>
+        </Pressable>
+        <Pressable testID="open-offline-maps-btn" style={styles.navBtn} onPress={onOpenOfflineMaps}>
+          <Text style={styles.navBtnText}>Offline Maps</Text>
+        </Pressable>
       </View>
 
       <View style={styles.navRow}>

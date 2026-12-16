@@ -168,7 +168,21 @@ export interface AuditEventRecord {
 }
 
 export type SseEventType =
-  "location.updated" | "journey.updated" | "emergency.updated" | "health.updated" | "heartbeat";
+  | "location.updated"
+  | "journey.updated"
+  | "emergency.updated"
+  | "health.updated"
+  | "presence.updated"
+  | "heartbeat";
+
+export interface PresenceSnapshot {
+  subjectUserId: string;
+  status: "online" | "background_or_idle" | "offline";
+  lastSeenAt: string;
+  deviceId: string | null;
+}
+
+export * from "./display.js";
 
 export interface ApiErrorEnvelope {
   error: {

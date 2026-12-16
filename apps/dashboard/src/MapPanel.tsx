@@ -1,42 +1,208 @@
-import { useEffect, useRef } from "react";
+import {
+  createAccuracyCircleGeoJson,
+  DisplayLocationSmoother,
+  type LocationDisplayStatus
+} from "@kavach/shared-types";
+import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
+import { useEffect, useRef, useState } from "react";
+import type { LatestLocationView } from "./apiClient.js";
 
-export default function MapPanel() {
+export type DashboardMapTheme = "day" | "lowlight";
+
+export interface MapPanelProps {
+  location: LatestLocationView | null;
+  displayStatus: LocationDisplayStatus;
+  accessToken: string | null;
+  theme: DashboardMapTheme;
+}
+
+export function isTabHidden(
+  doc: Pick<Document, "hidden"> | undefined = typeof document !== "undefined" ? document : undefined
+): boolean {
+  return Boolean(doc?.hidden);
+}
+
+function buildFallbackStyle(theme: DashboardMapTheme) {
+  return {
+    version: 8 as const,
+    sources: {},
+    layers: [
+      {
+        id: "background",
+        type: "background" as const,
+        paint: {
+          "background-color": theme === "lowlight" ? "#0f172a" : "#e2e8f0"
+        }
+      }
+    ]
+  };
+}
+
+export default function MapPanel({ location, displayStatus, accessToken, theme }: MapPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const smootherRef = useRef(new DisplayLocationSmoother());
+  const [renderPaused, setRenderPaused] = useState<boolean>(() => isTabHidden());
+  const [mapReady, setMapReady] = useState(false);
+
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      const hidden = isTabHidden();
+      setRenderPaused(hidden);
+      if (!hidden && mapRef.current) {
+        mapRef.current.resize();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    let mapInstance: { remove: () => void } | null = null;
+    let instance: MapLibreMap | null = null;
 
     void (async () => {
       const maplibregl = await import("maplibre-gl");
-      if (!active || !containerRef.current) {
-        return;
-      }
+      if (!active || !containerRef.current) return;
 
-      mapInstance = new maplibregl.Map({
+      const styleTarget = accessTokenRef.current
+        ? `/api/v1/tiles/styles/${theme}.json`
+        : buildFallbackStyle(theme);
+
+      instance = new maplibregl.Map({
         container: containerRef.current,
-        style: {
-          version: 8,
-          sources: {},
-          layers: [
-            {
-              id: "background",
-              type: "background",
-              paint: { "background-color": "#e2e8f0" }
-            }
-          ]
-        },
+        style: styleTarget,
         center: [77.209, 28.6139],
-        zoom: 11,
-        attributionControl: false
+        zoom: 13,
+        attributionControl: false,
+        transformRequest: (url) => {
+          const isSameOriginTile =
+            url.startsWith("/api/v1/tiles/") ||
+            (typeof window !== "undefined" &&
+              url.startsWith(`${window.location.origin}/api/v1/tiles/`));
+
+          if (!isSameOriginTile) {
+            return { url };
+          }
+          const token = accessTokenRef.current;
+          return token ? { url, headers: { Authorization: `Bearer ${token}` } } : { url };
+        }
       });
+
+      instance.on("error", () => {
+        // If private vector style is not provisioned yet on disk, fall back cleanly without crashing
+        if (instance && typeof styleTarget === "string") {
+          instance.setStyle(buildFallbackStyle(theme));
+        }
+      });
+
+      instance.on("load", () => {
+        if (!active || !instance) return;
+
+        if (!instance.getSource("kavach-accuracy-source")) {
+          instance.addSource("kavach-accuracy-source", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] }
+          });
+          instance.addLayer({
+            id: "kavach-accuracy-layer",
+            type: "fill",
+            source: "kavach-accuracy-source",
+            paint: {
+              "fill-color": "rgba(37, 99, 235, 0.18)",
+              "fill-outline-color": "#2563eb"
+            }
+          });
+        }
+
+        if (!instance.getSource("kavach-marker-source")) {
+          instance.addSource("kavach-marker-source", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] }
+          });
+          instance.addLayer({
+            id: "kavach-marker-layer",
+            type: "circle",
+            source: "kavach-marker-source",
+            paint: {
+              "circle-radius": 8,
+              "circle-color": "#047857",
+              "circle-stroke-color": "#ffffff",
+              "circle-stroke-width": 2
+            }
+          });
+        }
+
+        setMapReady(true);
+      });
+
+      mapRef.current = instance;
     })();
 
     return () => {
       active = false;
-      mapInstance?.remove();
+      setMapReady(false);
+      mapRef.current = null;
+      instance?.remove();
     };
-  }, []);
+  }, [theme]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || renderPaused) return;
+
+    const markerSource = map.getSource("kavach-marker-source") as GeoJSONSource | undefined;
+    const accuracySource = map.getSource("kavach-accuracy-source") as GeoJSONSource | undefined;
+    if (!markerSource || !accuracySource) return;
+
+    if (!location) {
+      smootherRef.current.reset();
+      markerSource.setData({ type: "FeatureCollection", features: [] });
+      accuracySource.setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+
+    const smoothed = smootherRef.current.update(
+      {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracyMeters: location.accuracy,
+        bearingDegrees: location.bearing,
+        observedAtMs: Date.parse(location.recordedAt) || Date.now()
+      },
+      displayStatus === "STALE"
+    );
+
+    markerSource.setData({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: {
+            type: "Point",
+            coordinates: [smoothed.longitude, smoothed.latitude]
+          },
+          properties: {
+            status: displayStatus
+          }
+        }
+      ]
+    });
+
+    accuracySource.setData({
+      type: "FeatureCollection",
+      features: [
+        createAccuracyCircleGeoJson(smoothed.longitude, smoothed.latitude, smoothed.accuracyMeters)
+      ]
+    });
+
+    if (displayStatus !== "STALE") {
+      map.easeTo({ center: [smoothed.longitude, smoothed.latitude], duration: 400 });
+    }
+  }, [location, displayStatus, mapReady, renderPaused]);
 
   return (
     <section style={{ marginTop: "1rem" }}>
@@ -51,7 +217,8 @@ export default function MapPanel() {
         }}
       />
       <p style={{ marginTop: "0.5rem", fontSize: "0.75rem", color: "#475569" }}>
-        Map data © OpenStreetMap contributors (vector tiles configured in Phase 3)
+        Map data © OpenStreetMap contributors ·{" "}
+        {renderPaused ? "Rendering paused while tab is hidden" : `Theme: ${theme}`}
       </p>
     </section>
   );

@@ -1,47 +1,54 @@
-import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
-import KavachCore, { type NativeCoreStateSnapshot } from "../../modules/kavach-core";
+import renderer, { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import KavachCore from "../../modules/kavach-core";
 import { App } from "../App";
 
-const mockSnapshot: NativeCoreStateSnapshot = {
-  sharingEnabled: false,
-  serviceRunning: false,
-  qualityState: "UNAVAILABLE",
-  schedulerMode: "STATIONARY",
-  activeProvider: "none",
-  latestLocation: null,
-  health: {
-    batteryLevel: 82,
-    isCharging: false,
-    gpsState: "enabled",
-    fineLocationGranted: true,
-    coarseLocationGranted: true,
-    backgroundLocationGranted: true,
-    notificationsGranted: true,
-    smsGranted: false,
-    batteryOptimizationIgnored: false,
-    connectivityState: "offline",
-    lastFixWallMs: null,
-    lastFixElapsedMs: null,
-    lastSyncWallMs: null,
-    serviceRunning: false,
-    serviceHeartbeatElapsedMs: null,
-    recordedWallMs: 1700000000000,
-    warnings: ["BATTERY_OPTIMIZATION_ACTIVE"]
-  },
-  recentRecoveryEvents: []
-};
-
 jest.mock("@maplibre/maplibre-react-native", () => ({
-  MapView: "MapView",
+  Map: "Map",
   Camera: "Camera",
-  ShapeSource: "ShapeSource",
-  CircleLayer: "CircleLayer",
-  SymbolLayer: "SymbolLayer"
+  GeoJSONSource: "GeoJSONSource",
+  Layer: "Layer",
+  OfflineManager: {
+    getPacks: jest.fn(async () => []),
+    createPack: jest.fn(),
+    deletePack: jest.fn()
+  },
+  TransformRequestManager: {
+    addHeader: jest.fn(),
+    removeHeader: jest.fn()
+  }
 }));
 
 jest.mock("../../modules/kavach-core", () => {
   let onboarded = false;
-  let current = { ...mockSnapshot };
+  let current = {
+    sharingEnabled: false,
+    serviceRunning: false,
+    qualityState: "UNAVAILABLE" as const,
+    schedulerMode: "STATIONARY" as const,
+    activeProvider: "none",
+    latestLocation: null,
+    health: {
+      batteryLevel: 82,
+      isCharging: false,
+      gpsState: "enabled" as const,
+      fineLocationGranted: true,
+      coarseLocationGranted: true,
+      backgroundLocationGranted: true,
+      notificationsGranted: true,
+      smsGranted: false,
+      batteryOptimizationIgnored: false,
+      connectivityState: "offline" as const,
+      lastFixWallMs: null,
+      lastFixElapsedMs: null,
+      lastSyncWallMs: null,
+      serviceRunning: false,
+      serviceHeartbeatElapsedMs: null,
+      recordedWallMs: 1700000000000,
+      warnings: ["BATTERY_OPTIMIZATION_ACTIVE"]
+    },
+    recentRecoveryEvents: []
+  };
+
   return {
     __esModule: true,
     default: {
@@ -68,6 +75,18 @@ jest.mock("../../modules/kavach-core", () => {
         current = { ...current, sharingEnabled: enabled, serviceRunning: enabled };
         return current;
       }),
+      getSessionStatus: jest.fn(() => ({
+        authenticated: false,
+        userId: null,
+        role: null,
+        deviceId: null,
+        baseUrl: null,
+        serverClockSkewMs: 0,
+        lastSyncWallMs: null,
+        pendingOutboxCount: 0,
+        lastSyncError: null
+      })),
+      getTileAuthHeader: jest.fn(() => null),
       runStorageBenchmark: jest.fn(() => null),
       openAppSettings: jest.fn(() => true),
       openBatteryOptimizationSettings: jest.fn(() => true),
@@ -76,49 +95,42 @@ jest.mock("../../modules/kavach-core", () => {
   };
 });
 
+async function pressTestId(tree: ReactTestRenderer, testID: string): Promise<void> {
+  const node: ReactTestInstance = tree.root.findByProps({ testID });
+  const handler = node.props["onPress"] as (() => void) | undefined;
+  expect(typeof handler).toBe("function");
+  await act(async () => {
+    handler?.();
+  });
+}
+
 describe("KAVACH mobile Phase 1 app", () => {
   it("renders ping strip, completes onboarding consent, and enforces two-tap sharing disable", async () => {
     let tree: ReactTestRenderer | undefined;
     await act(async () => {
       tree = renderer.create(<App />);
     });
+    if (!tree) throw new Error("Tree failed to render");
 
     expect(KavachCore.ping).toHaveBeenCalled();
-    const pingText = tree?.root.findByProps({ testID: "kavach-ping-output" });
-    expect(pingText?.props.children.join("")).toContain("PONG · kavach-core v0.2.0");
+    const pingText = tree.root.findByProps({ testID: "kavach-ping-output" });
+    expect((pingText.props["children"] as unknown[]).join("")).toContain(
+      "PONG · kavach-core v0.2.0"
+    );
 
-    // Must check consent before completing onboarding
-    const consentBox = tree?.root.findByProps({ testID: "consent-checkbox" });
-    await act(async () => {
-      consentBox?.props.onPress();
-    });
-
-    const completeBtn = tree?.root.findByProps({ testID: "complete-onboarding-btn" });
-    await act(async () => {
-      completeBtn?.props.onPress();
-    });
-
+    await pressTestId(tree, "consent-checkbox");
+    await pressTestId(tree, "complete-onboarding-btn");
     expect(KavachCore.recordOnboardingConsent).toHaveBeenCalledWith(true);
 
-    // Enable sharing
-    const enableBtn = tree?.root.findByProps({ testID: "enable-sharing-btn" });
-    await act(async () => {
-      enableBtn?.props.onPress();
-    });
+    await pressTestId(tree, "enable-sharing-btn");
     expect(KavachCore.setLocationSharingEnabled).toHaveBeenCalledWith(true);
 
     // Tap 1 of 2 does NOT disable yet
-    const step1Btn = tree?.root.findByProps({ testID: "disable-sharing-step1-btn" });
-    await act(async () => {
-      step1Btn?.props.onPress();
-    });
+    await pressTestId(tree, "disable-sharing-step1-btn");
     expect(KavachCore.setLocationSharingEnabled).toHaveBeenCalledTimes(1);
 
     // Tap 2 of 2 confirms disable
-    const step2Btn = tree?.root.findByProps({ testID: "disable-sharing-step2-btn" });
-    await act(async () => {
-      step2Btn?.props.onPress();
-    });
+    await pressTestId(tree, "disable-sharing-step2-btn");
     expect(KavachCore.setLocationSharingEnabled).toHaveBeenLastCalledWith(false);
   });
 });

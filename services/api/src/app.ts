@@ -30,6 +30,7 @@ import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerLocationRoutes } from "./routes/locations.js";
 import { registerStreamRoutes } from "./routes/stream.js";
+import { registerTileRoutes } from "./routes/tiles.js";
 import { registerUserRoutes } from "./routes/users.js";
 import { createMemoryRepositoryBundle } from "./storage/memory-store.js";
 import { createPostgresRepositoryBundle } from "./storage/postgres-store.js";
@@ -47,6 +48,9 @@ export interface BuildAppOptions {
   jwtKeys?: JwtKeyManager;
   rateLimitMax?: number;
   authRateLimitMax?: number;
+  tileRateLimitMax?: number;
+  tilesDir?: string;
+  tilesRegionsFile?: string;
   bodyLimitBytes?: number;
   locationRetentionHours?: number;
   locationStaleThresholdMs?: number;
@@ -287,6 +291,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       eventHook: {
         async onLocationUpdated(subjectUserId, latest): Promise<void> {
           await sseHub.publishLocation(subjectUserId, latest);
+          await sseHub.publishPresence(subjectUserId, {
+            subjectUserId,
+            status: latest.isStale ? "background_or_idle" : "online",
+            lastSeenAt: latest.receivedAt ?? latest.recordedAt,
+            deviceId: latest.deviceId
+          });
         }
       }
     }
@@ -406,6 +416,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   registerContactRoutes(app, contactsService, authenticate, authRateLimitMax);
   registerLocationRoutes(app, locationService, authenticate);
   registerAuditRoutes(app, auditService, authenticate);
+  registerTileRoutes(app, authenticate, {
+    tilesDir: options.tilesDir ?? env.TILES_DIR,
+    regionsFile: options.tilesRegionsFile ?? env.TILES_REGIONS_FILE,
+    rateLimitMax: options.tileRateLimitMax ?? env.TILE_RATE_LIMIT_MAX
+  });
   registerStreamRoutes(app, authGuard, repositories.subjectResolver, sseHub, authenticate);
 
   app.addHook("onClose", async () => {

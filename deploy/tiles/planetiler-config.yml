@@ -1,0 +1,25 @@
+# KAVACH Planetiler Minimal Profile Configuration (Phase 3)
+# Generates lean vector tiles (Latin labels only, <= 14 style layers target)
+# keeping regional offline packs well below P-19 (<= 150 MB).
+
+schema:
+  name: kavach-lean-v1
+  attribution: "© OpenStreetMap contributors"
+  bounds_source: deploy/tiles/regions.json
+  minzoom: 5
+  maxzoom: 14
+  languages:
+    - en
+    - name:latin
+  layers:
+    - water
+    - landcover_minimal
+    - transportation
+    - boundary
+    - place
+  excluded_features:
+    - buildings_3d
+    - terrain_dem
+    - hillshade
+    - indoor_pois
+    - devanagari_until_verified

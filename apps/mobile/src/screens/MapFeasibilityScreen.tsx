@@ -1,34 +1,15 @@
-import {
-  Camera,
-  CircleLayer,
-  MapView,
-  ShapeSource,
-  SymbolLayer
-} from "@maplibre/maplibre-react-native";
+import { Camera, GeoJSONSource, Layer, Map } from "@maplibre/maplibre-react-native";
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { NativeCoreStateSnapshot } from "../../modules/kavach-core";
+import { buildOfflineFallbackStyle } from "../map/mapStyles";
 
 interface MapFeasibilityScreenProps {
   snapshot: NativeCoreStateSnapshot;
   onBack: () => void;
 }
 
-// 100% offline minimal inline MapLibre style (zero network requests in Phase 1)
-const OFFLINE_SPIKE_STYLE = JSON.stringify({
-  version: 8,
-  name: "kavach-phase1-offline-spike",
-  sources: {},
-  layers: [
-    {
-      id: "background",
-      type: "background",
-      paint: {
-        "background-color": "#e2e8f0"
-      }
-    }
-  ]
-});
+const OFFLINE_SPIKE_STYLE = buildOfflineFallbackStyle("day");
 
 export function MapFeasibilityScreen({ snapshot, onBack }: MapFeasibilityScreenProps) {
   const mountTimeRef = useRef<number>(Date.now());
@@ -71,49 +52,54 @@ export function MapFeasibilityScreen({ snapshot, onBack }: MapFeasibilityScreenP
       </Text>
 
       <View style={styles.mapContainer}>
-        <MapView
+        <Map
           style={styles.map}
           mapStyle={OFFLINE_SPIKE_STYLE}
-          compassEnabled={false}
-          logoEnabled={false}
-          attributionEnabled={false}
+          compass={false}
+          logo={false}
+          attribution={false}
           onDidFinishRenderingFrameFully={() => {
             if (firstFrameMs === null) {
               setFirstFrameMs(Date.now() - mountTimeRef.current);
             }
           }}
         >
-          <Camera defaultSettings={{ centerCoordinate: [lng, lat], zoomLevel: 14 }} />
-          <ShapeSource id="kavach-spike-source" shape={markerFeatureCollection}>
-            <CircleLayer
+          <Camera initialViewState={{ center: [lng, lat], zoom: 14 }} />
+          <GeoJSONSource id="kavach-spike-source" data={markerFeatureCollection}>
+            <Layer
               id="kavach-spike-accuracy"
-              style={{
-                circleRadius: Math.min(80, Math.max(12, accuracy)),
-                circleColor: "rgba(37, 99, 235, 0.18)",
-                circleStrokeColor: "#2563eb",
-                circleStrokeWidth: 1.5
+              type="circle"
+              paint={{
+                "circle-radius": Math.min(80, Math.max(12, accuracy)),
+                "circle-color": "rgba(37, 99, 235, 0.18)",
+                "circle-stroke-color": "#2563eb",
+                "circle-stroke-width": 1.5
               }}
             />
-            <CircleLayer
+            <Layer
               id="kavach-spike-marker"
-              style={{
-                circleRadius: 7,
-                circleColor: "#0f172a",
-                circleStrokeColor: "#ffffff",
-                circleStrokeWidth: 2
+              type="circle"
+              paint={{
+                "circle-radius": 7,
+                "circle-color": "#0f172a",
+                "circle-stroke-color": "#ffffff",
+                "circle-stroke-width": 2
               }}
             />
-            <SymbolLayer
+            <Layer
               id="kavach-spike-devanagari-label"
-              style={{
-                textField: ["get", "label"],
-                textSize: 13,
-                textOffset: [0, 1.5],
-                textColor: "#0f172a"
+              type="symbol"
+              layout={{
+                "text-field": ["get", "label"],
+                "text-size": 13,
+                "text-offset": [0, 1.5]
+              }}
+              paint={{
+                "text-color": "#0f172a"
               }}
             />
-          </ShapeSource>
-        </MapView>
+          </GeoJSONSource>
+        </Map>
       </View>
 
       <Text style={styles.attribution}>

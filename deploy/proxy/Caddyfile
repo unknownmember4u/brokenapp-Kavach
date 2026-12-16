@@ -9,6 +9,11 @@
     -Server
   }
 
+  handle /api/v1/tiles/* {
+    header Cache-Control "private, max-age=3600"
+    reverse_proxy api:3000
+  }
+
   handle /api/* {
     header Cache-Control "no-store, no-cache, must-revalidate, private"
     reverse_proxy api:3000 {

@@ -23,7 +23,10 @@ const envSchema = z.object({
   LOCATION_STALE_THRESHOLD_MS: z.coerce.number().int().min(10_000).max(3_600_000).default(120_000),
   BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(5_242_880).default(524_288),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10_000).default(120),
-  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1_000).default(20)
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1_000).default(20),
+  TILE_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10_000).default(600),
+  TILES_DIR: z.string().min(1).optional(),
+  TILES_REGIONS_FILE: z.string().min(1).optional()
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

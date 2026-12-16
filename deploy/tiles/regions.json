@@ -1,0 +1,30 @@
+{
+  "defaultRegionId": "india-ncr-default",
+  "note": "Owner city/state pending final confirmation in docs/device-profile.md; override bounds before production tile build.",
+  "regions": [
+    {
+      "id": "india-ncr-default",
+      "name": "Delhi NCR (Default India Region)",
+      "status": "ASSUMED_DEFAULT",
+      "bounds": [76.84, 28.4, 77.55, 28.88],
+      "center": [77.209, 28.6139],
+      "minZoom": 5,
+      "maxZoom": 14,
+      "maxPackBytes": 150000000,
+      "estimatedBytes": 42000000,
+      "attribution": "© OpenStreetMap contributors"
+    },
+    {
+      "id": "india-custom-metro",
+      "name": "Custom Owner Home Metro (Template)",
+      "status": "TEMPLATE",
+      "bounds": [72.75, 18.88, 73.05, 19.32],
+      "center": [72.8777, 19.076],
+      "minZoom": 5,
+      "maxZoom": 14,
+      "maxPackBytes": 150000000,
+      "estimatedBytes": 38000000,
+      "attribution": "© OpenStreetMap contributors"
+    }
+  ]
+}
