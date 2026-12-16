@@ -82,6 +82,18 @@ function withKavachAndroidConfig(config) {
       );
       fs.writeFileSync(path.join(xmlDir, "data_extraction_rules.xml"), DATA_EXTRACTION_RULES_XML);
       fs.writeFileSync(path.join(xmlDir, "backup_rules.xml"), BACKUP_RULES_XML);
+
+      const proguardPath = path.join(mod.modRequest.platformProjectRoot, "app/proguard-rules.pro");
+      if (fs.existsSync(proguardPath)) {
+        const current = fs.readFileSync(proguardPath, "utf8");
+        const keepMarker = "# KAVACH & Expo Modules R8 keep rules";
+        if (!current.includes(keepMarker)) {
+          fs.writeFileSync(
+            proguardPath,
+            `${current.trimEnd()}\n\n${keepMarker}\n-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod\n-keep class * implements com.facebook.react.turbomodule.core.interfaces.TurboModule { *; }\n-keep class * implements com.facebook.react.bridge.NativeModule { *; }\n-keep @com.facebook.proguard.annotations.DoNotStrip class * { *; }\n-keepclassmembers class * {\n    @com.facebook.proguard.annotations.DoNotStrip *;\n    @com.facebook.react.bridge.ReactMethod <methods>;\n}\n-keep class com.kavach.core.** { *; }\n-keep class expo.modules.** { *; }\n-keepclassmembers class * extends expo.modules.kotlin.modules.Module { *; }\n`
+          );
+        }
+      }
       return mod;
     }
   ]);
