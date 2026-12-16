@@ -2,6 +2,8 @@ import { generateUuidV7 } from "@kavach/shared-types";
 import { describe, expect, it } from "vitest";
 import {
   authProvisionSchema,
+  emergencyChannelStatusSchema,
+  emergencyChannelUpdateSchema,
   emergencyEventCreateSchema,
   journeyCreateSchema,
   locationBatchIngestSchema,
@@ -70,12 +72,39 @@ describe("@kavach/validation", () => {
   });
 
   it("validates emergency event payloads and enforces E.164 phone numbers", () => {
+    const parsed = emergencyEventCreateSchema.safeParse({
+      id: generateUuidV7(),
+      deviceId,
+      eventType: "sos",
+      activatedAt: validTimestamp,
+      testMode: true,
+      payload: { testLabel: "TEST SOS — DRILL — NOT AN EMERGENCY", locationRecordId: null }
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.testMode).toBe(true);
+      expect(parsed.data.payload).toMatchObject({
+        testLabel: "TEST SOS — DRILL — NOT AN EMERGENCY"
+      });
+    }
+
     expect(
       emergencyEventCreateSchema.safeParse({
-        id: generateUuidV7(),
+        id: "not-a-uuidv7",
         deviceId,
         eventType: "sos",
         activatedAt: validTimestamp
+      }).success
+    ).toBe(false);
+
+    expect(emergencyChannelStatusSchema.safeParse("sent_by_intent_launch").success).toBe(false);
+    expect(
+      emergencyChannelUpdateSchema.safeParse({
+        channel: "sms",
+        recipient: "+919876543210",
+        status: "sent",
+        attempts: 1,
+        updatedAt: validTimestamp
       }).success
     ).toBe(true);
 

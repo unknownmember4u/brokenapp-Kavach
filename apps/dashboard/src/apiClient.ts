@@ -1,5 +1,7 @@
 import {
   classifyHorizontalAccuracy,
+  type EmergencyStatus,
+  type HeartbeatStatusSnapshot,
   type JourneySummary,
   type LocationRecord,
   type TrustedContactSummary,
@@ -18,6 +20,58 @@ export interface DashboardSession {
 export interface LatestLocationView extends LocationRecord {
   receivedAt: string;
   isStale: boolean;
+}
+
+export interface DashboardNotification {
+  id: string;
+  eventKey: string;
+  journeyId: string | null;
+  eventType: string;
+  payload: Record<string, unknown>;
+  status: string;
+  attempts: number;
+  sentAt: string | null;
+  acknowledgedAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+export interface DashboardEmergencyChannel {
+  id: string;
+  channel: string;
+  recipient: string;
+  status: string;
+  attempts: number;
+  updatedAt: string;
+  failureReason: string | null;
+}
+
+export interface DashboardEmergencyTimelineEntry {
+  id: string;
+  type: string;
+  actorUserId: string | null;
+  status: string | null;
+  createdAt: string;
+  detail: unknown;
+}
+
+export interface DashboardEmergencyEvent {
+  id: string;
+  userId: string;
+  deviceId: string;
+  journeyId: string | null;
+  eventType: string;
+  status: EmergencyStatus;
+  testMode: boolean;
+  version: number;
+  payload: Record<string, unknown>;
+  channels: DashboardEmergencyChannel[];
+  timeline: DashboardEmergencyTimelineEntry[];
+  activatedAt: string;
+  acknowledgedAt: string | null;
+  cancelledAt: string | null;
+  resolvedAt: string | null;
+  updatedAt: string;
 }
 
 export interface ApiErrorResponse {
@@ -257,6 +311,16 @@ export class KavachDashboardClient {
     });
   }
 
+  async getHeartbeatStatus(subjectUserId?: string): Promise<HeartbeatStatusSnapshot> {
+    const query = subjectUserId ? `?subjectUserId=${encodeURIComponent(subjectUserId)}` : "";
+    return this.authorizedFetch<HeartbeatStatusSnapshot>(
+      `/api/v1/health/heartbeat-status${query}`,
+      {
+        method: "GET"
+      }
+    );
+  }
+
   async getActiveJourney(subjectUserId?: string): Promise<JourneySummary | null> {
     const query = subjectUserId ? `?subjectUserId=${encodeURIComponent(subjectUserId)}` : "";
     try {
@@ -269,6 +333,88 @@ export class KavachDashboardClient {
       }
       throw err;
     }
+  }
+
+  async getWebPushPublicKey(): Promise<string | null> {
+    const result = await this.authorizedFetch<{ publicKey: string | null }>(
+      "/api/v1/push/vapid-public-key",
+      { method: "GET" }
+    );
+    return result.publicKey;
+  }
+
+  async saveWebPushSubscription(subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }): Promise<void> {
+    await this.authorizedFetch<{ ok: true }>("/api/v1/push/subscriptions", {
+      method: "POST",
+      body: JSON.stringify(subscription)
+    });
+  }
+
+  async revokeWebPushSubscription(endpoint: string): Promise<void> {
+    await this.authorizedFetch<{ ok: true }>("/api/v1/push/subscriptions", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint })
+    });
+  }
+
+  async getNotificationHistory(subjectUserId: string): Promise<DashboardNotification[]> {
+    const query = new URLSearchParams({ subjectUserId, limit: "50" });
+    const result = await this.authorizedFetch<{ notifications: DashboardNotification[] }>(
+      `/api/v1/notification-events?${query.toString()}`,
+      { method: "GET" }
+    );
+    return result.notifications;
+  }
+
+  async acknowledgeContactReminders(subjectUserId: string, journeyId: string): Promise<void> {
+    await this.authorizedFetch<{ ok: true; safetyStatusChanged: false }>(
+      "/api/v1/notification-events/acknowledge",
+      { method: "POST", body: JSON.stringify({ subjectUserId, journeyId }) }
+    );
+  }
+
+  async listEmergencies(subjectUserId: string, limit = 50): Promise<DashboardEmergencyEvent[]> {
+    const query = new URLSearchParams({ subjectUserId, limit: String(limit) });
+    const result = await this.authorizedFetch<{ events: DashboardEmergencyEvent[] }>(
+      `/api/v1/emergency/events?${query.toString()}`,
+      { method: "GET" }
+    );
+    return result.events;
+  }
+
+  async getEmergency(id: string): Promise<DashboardEmergencyEvent> {
+    const result = await this.authorizedFetch<{ event: DashboardEmergencyEvent }>(
+      `/api/v1/emergency/events/${encodeURIComponent(id)}`,
+      { method: "GET" }
+    );
+    return result.event;
+  }
+
+  async acknowledgeEmergency(id: string): Promise<DashboardEmergencyEvent> {
+    const result = await this.authorizedFetch<{ event: DashboardEmergencyEvent }>(
+      `/api/v1/emergency/events/${encodeURIComponent(id)}/acknowledge`,
+      { method: "POST" }
+    );
+    return result.event;
+  }
+
+  async resolveEmergency(id: string): Promise<DashboardEmergencyEvent> {
+    const result = await this.authorizedFetch<{ event: DashboardEmergencyEvent }>(
+      `/api/v1/emergency/events/${encodeURIComponent(id)}/resolve`,
+      { method: "POST" }
+    );
+    return result.event;
+  }
+
+  async cancelEmergency(id: string): Promise<DashboardEmergencyEvent> {
+    const result = await this.authorizedFetch<{ event: DashboardEmergencyEvent }>(
+      `/api/v1/emergency/events/${encodeURIComponent(id)}/cancel`,
+      { method: "POST" }
+    );
+    return result.event;
   }
 
   async authorizedFetch<T>(path: string, init: RequestInit): Promise<T> {

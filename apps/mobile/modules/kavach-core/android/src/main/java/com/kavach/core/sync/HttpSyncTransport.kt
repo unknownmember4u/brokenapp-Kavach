@@ -59,6 +59,23 @@ class HttpSyncTransport(
     )
   }
 
+  override fun getContactAcknowledgement(
+    baseUrl: String,
+    accessToken: String,
+    journeyId: String
+  ): HttpTransportResponse {
+    val conn = (URL("${baseUrl.trimEnd('/')}/api/v1/notification-events/acknowledgements?journeyId=${java.net.URLEncoder.encode(journeyId, Charsets.UTF_8.name())}").openConnection() as HttpURLConnection)
+    return try {
+      conn.requestMethod = "GET"
+      conn.connectTimeout = connectTimeoutMs
+      conn.readTimeout = readTimeoutMs
+      conn.setRequestProperty("Authorization", "Bearer $accessToken")
+      readResponse(conn)
+    } finally {
+      conn.disconnect()
+    }
+  }
+
   override fun getCurrentDevice(baseUrl: String, accessToken: String): HttpTransportResponse {
     val conn = (URL("${baseUrl.trimEnd('/')}/api/v1/devices/current").openConnection() as HttpURLConnection)
     return try {
@@ -154,6 +171,8 @@ class DaoSyncOutboxStore(
     return dao.getReadyOutboxItems(nowElapsedMs, nowWallMs, limit)
   }
 
+  override fun getPendingOutboxCount(): Long = dao.getPendingOutboxCount()
+
   override fun markOutboxSynced(id: String) {
     dao.markOutboxStatus(id, "synced")
   }
@@ -162,8 +181,34 @@ class DaoSyncOutboxStore(
     dao.markOutboxStatus(id, "failed")
   }
 
-  override fun markOutboxRetry(id: String, retryCount: Int, nextAttemptAtElapsedMs: Long) {
-    dao.markOutboxRetry(id, retryCount, nextAttemptAtElapsedMs)
+  override fun markOutboxRetry(
+    id: String,
+    retryCount: Int,
+    nextAttemptAtElapsedMs: Long,
+    nextAttemptAtWallMs: Long,
+    reason: String
+  ) {
+    dao.markOutboxRetry(id, retryCount, nextAttemptAtElapsedMs, nextAttemptAtWallMs, reason)
+  }
+
+  override fun incrementMetric(metric: String, amount: Long, nowWallMs: Long) {
+    dao.incrementMetricCounter(metric, amount, nowWallMs)
+  }
+
+  override fun getCircuitBreaker(): SyncCircuitBreakerState {
+    val values = dao.getConfigValue(CONFIG_CIRCUIT_BREAKER)?.split(":") ?: return SyncCircuitBreakerState()
+    return SyncCircuitBreakerState(
+      consecutiveFailures = values.getOrNull(0)?.toIntOrNull() ?: 0,
+      openUntilElapsedMs = values.getOrNull(1)?.toLongOrNull() ?: 0L
+    )
+  }
+
+  override fun saveCircuitBreaker(state: SyncCircuitBreakerState) {
+    dao.setConfigValue(
+      CONFIG_CIRCUIT_BREAKER,
+      "${state.consecutiveFailures}:${state.openUntilElapsedMs}",
+      android.os.SystemClock.elapsedRealtime()
+    )
   }
 
   override fun getRetryState(key: String): SyncRetryState {
@@ -190,13 +235,23 @@ class DaoSyncOutboxStore(
     dao.setServerClockSkewMs(skewMs, elapsedMs)
   }
 
+  override fun getActiveJourneyId(): String? = dao.getActiveJourney()?.id
+
+  override fun markContactAcknowledged(journeyId: String, nowWallMs: Long) {
+    dao.acknowledgeContact(journeyId, nowWallMs)
+  }
+
   override fun recordSyncAudit(action: String, detail: String, wallMs: Long) {
     dao.insertAuditLog(
       action = action,
       resourceType = "sync",
       resourceId = "outbox",
-      metadataJson = "{\"detail\":\"${detail.replace("\"", "")}\"}",
+      metadataJson = JSONObject().put("detail", detail.take(180)).toString(),
       wallClockMs = wallMs
     )
+  }
+
+  companion object {
+    private const val CONFIG_CIRCUIT_BREAKER = "sync_circuit_breaker"
   }
 }

@@ -39,8 +39,9 @@ Per the **OWASP Password Storage Cheat Sheet**, KAVACH uses **Argon2id** with at
 
 ## 5. Replay Protection & Central Authorization (`internal/auth`)
 
-- Every read of location, journey, emergency, or device health data calls `assertTrustedContactAccess(actor, targetUserId, scope)`.
-- Emergency creation (`POST /api/v1/emergency/events`) is keyed by client UUIDv7 `id` + `Idempotency-Key`.
+- Every read of location, journey, emergency, or device health data calls `assertTrustedContactAccess(actor, targetUserId, scope)`. Emergency reads/actions additionally require the `emergencyAlerts` scope through the same central policy; acknowledgement is trusted-contact-only and cancellation/resolution are primary-only.
+- Emergency creation (`POST /api/v1/emergency/events`) is keyed by client UUIDv7 `id` + `Idempotency-Key`. Lifecycle and channel versions merge monotonically; an observed `sent` state means radio/provider handoff, never confirmed delivery.
+- TEST SOS reuses the same authorization and durable lifecycle but is visibly labelled and addressed only to explicitly configured encrypted test recipients. It cannot fall back to the trusted contact or emergency services. Calling remains a separate manual `ACTION_DIAL` action; KAVACH never auto-dials.
 
 ## 6. Audit Event Catalogue
 

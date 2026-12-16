@@ -30,10 +30,20 @@ const PRD_SECTION_9_ENDPOINTS: ReadonlyArray<[string, string]> = [
   ["GET", "/api/v1/routing/providers/status"],
   ["POST", "/api/v1/emergency/events"],
   ["GET", "/api/v1/emergency/events"],
+  ["GET", "/api/v1/emergency/events/{id}"],
   ["POST", "/api/v1/emergency/events/{id}/acknowledge"],
+  ["POST", "/api/v1/emergency/events/{id}/cancel"],
   ["POST", "/api/v1/emergency/events/{id}/resolve"],
+  ["PATCH", "/api/v1/emergency/events/{id}/channels"],
   ["POST", "/api/v1/health/heartbeat"],
-  ["GET", "/api/v1/health/latest"]
+  ["GET", "/api/v1/health/latest"],
+  ["GET", "/api/v1/push/vapid-public-key"],
+  ["POST", "/api/v1/push/subscriptions"],
+  ["DELETE", "/api/v1/push/subscriptions"],
+  ["POST", "/api/v1/notification-events"],
+  ["GET", "/api/v1/notification-events"],
+  ["GET", "/api/v1/notification-events/acknowledgements"],
+  ["POST", "/api/v1/notification-events/acknowledge"]
 ];
 
 describe("@kavach/contracts", () => {

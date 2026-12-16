@@ -48,15 +48,25 @@ object KavachSqlStatements {
 
   const val UPSERT_OUTBOX_ITEM = """
     INSERT OR IGNORE INTO outbox (
-      id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at,
+      next_attempt_wall_ms, queue_class, compaction_key, last_error
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   """
 
   const val SELECT_READY_OUTBOX_ITEMS = """
-    SELECT id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at
+    SELECT id, type, priority, payload, status, retry_count, next_attempt_at, created_at, expires_at,
+      next_attempt_wall_ms, last_error
     FROM outbox
-    WHERE status = 'pending' AND next_attempt_at <= ? AND expires_at > ?
-    ORDER BY priority DESC, created_at ASC
+    WHERE status = 'pending'
+      AND next_attempt_wall_ms <= ?
+      AND (type LIKE 'emergency.%' OR expires_at > ?)
+    ORDER BY CASE queue_class
+      WHEN 'emergency' THEN 1
+      WHEN 'alert' THEN 2
+      WHEN 'journey' THEN 3
+      WHEN 'device_health' THEN 4
+      ELSE 5
+    END ASC, priority DESC, created_at ASC
     LIMIT ?
   """
 

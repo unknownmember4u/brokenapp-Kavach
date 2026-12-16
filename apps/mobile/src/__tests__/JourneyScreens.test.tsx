@@ -211,6 +211,55 @@ jest.mock("../../modules/kavach-core", () => {
         activeJourneyProgress = null;
         return baseSnapshot();
       }),
+      getEscalationStatus: jest.fn(() => ({
+        stage: 0,
+        journeyId: activeJourney?.id ?? null,
+        deadlineWallMs: Date.now() + 180_000,
+        contactAcknowledged: false,
+        response: null,
+        timing: { firstAfterEtaMs: 180_000, reminderAfterMs: 300_000, finalAfterMs: 300_000 },
+        warnings: []
+      })),
+      configureEscalationTiming: jest.fn((timing) => ({ timing, warnings: [] })),
+      listNotificationHistory: jest.fn(() => []),
+      listSmsQueueHistory: jest.fn(() => []),
+      previewSmsSegments: jest.fn(() => ({
+        encoding: "GSM-7",
+        segments: 1,
+        units: 90,
+        singlePartCapacity: 160,
+        multipartCapacity: 153
+      })),
+      getSmsPlatformStatus: jest.fn(() => ({
+        simState: "ready",
+        smsCapable: true,
+        smsPermissionGranted: true,
+        phoneStatePermissionGranted: true,
+        signalLevel: 4,
+        selectionRequired: false,
+        selectedSubscriptionId: null,
+        subscriptions: []
+      })),
+      respondToEscalation: jest.fn((_journeyId, response) => {
+        if (response === "extend_eta" && activeJourney) {
+          activeJourney = { ...activeJourney, currentEtaMs: activeJourney.currentEtaMs + 900_000 };
+        }
+        if (response === "arrived") {
+          activeJourney = null;
+          activeJourneyProgress = null;
+        }
+        return {
+          accepted: true,
+          stage: response === "extend_eta" ? 0 : 4,
+          response,
+          deadlineWallMs: null
+        };
+      }),
+      openExactAlarmSettings: jest.fn(() => true),
+      openTrustedContactDialer: jest.fn(() => true),
+      open112Dialer: jest.fn(() => true),
+      setSmsSubscriptionId: jest.fn(() => true),
+      retryPendingSms: jest.fn(() => true),
       subscribeToStateUpdates: jest.fn(() => () => {})
     }
   };
@@ -261,14 +310,15 @@ describe("Phase 4 mobile journey setup and active journey screens", () => {
     expect(distText.props["children"]).toBe("2.50 km remaining");
 
     await pressTestId(tree, "extend-eta-btn");
-    expect(KavachCore.extendJourneyEta).toHaveBeenCalledWith(
+    expect(KavachCore.respondToEscalation).toHaveBeenCalledWith(
       "01900000-0000-7000-8000-000000000099",
-      15
+      "extend_eta"
     );
 
     await pressTestId(tree, "confirm-arrival-btn");
-    expect(KavachCore.confirmJourneyArrival).toHaveBeenCalledWith(
-      "01900000-0000-7000-8000-000000000099"
+    expect(KavachCore.respondToEscalation).toHaveBeenCalledWith(
+      "01900000-0000-7000-8000-000000000099",
+      "arrived"
     );
   });
 });

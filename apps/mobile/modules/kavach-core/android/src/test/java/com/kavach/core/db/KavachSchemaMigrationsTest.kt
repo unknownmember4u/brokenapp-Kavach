@@ -79,7 +79,10 @@ class KavachSchemaMigrationsTest {
         "local_audit_log",
         "map_pack_manifest",
         "device_health_snapshots",
-        "recovery_events"
+        "recovery_events",
+        "sms_segments",
+        "notification_history",
+        "escalation_responses"
       )
       for (table in expectedTables) {
         assertTrue("Expected table $table to exist", tables.contains(table))

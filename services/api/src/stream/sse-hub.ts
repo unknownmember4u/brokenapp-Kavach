@@ -8,6 +8,13 @@ import type {
   SseEventType
 } from "@kavach/shared-types";
 
+export interface EmergencySseEventRecord {
+  id: string;
+  status: string;
+  testMode: boolean;
+  updatedAt: string;
+}
+
 interface BufferedSseEvent {
   seq: number;
   event: SseEventType;
@@ -173,6 +180,40 @@ export class SseHub {
       event: "journey.updated",
       data: journey,
       critical: false
+    });
+  }
+
+  async publishNotification(
+    subjectUserId: string,
+    payload: Record<string, unknown>
+  ): Promise<void> {
+    const seq = this.recordHistory(
+      subjectUserId,
+      "notification.updated",
+      "emergencyAlerts",
+      payload
+    );
+    await this.broadcast(subjectUserId, "emergencyAlerts", {
+      seq,
+      event: "notification.updated",
+      data: payload,
+      critical: true
+    });
+  }
+
+  async publishEmergency(subjectUserId: string, event: EmergencySseEventRecord): Promise<void> {
+    const payload = {
+      emergencyId: event.id,
+      status: event.status,
+      testMode: event.testMode,
+      updatedAt: event.updatedAt
+    };
+    const seq = this.recordHistory(subjectUserId, "emergency.updated", "emergencyAlerts", payload);
+    await this.broadcast(subjectUserId, "emergencyAlerts", {
+      seq,
+      event: "emergency.updated",
+      data: payload,
+      critical: true
     });
   }
 

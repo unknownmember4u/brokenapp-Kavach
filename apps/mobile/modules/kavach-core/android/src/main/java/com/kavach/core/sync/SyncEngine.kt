@@ -47,6 +47,9 @@ interface SyncTransport {
     idempotencyKey: String,
     jsonBody: String
   ): HttpTransportResponse = HttpTransportResponse(501, "")
+
+  fun getContactAcknowledgement(baseUrl: String, accessToken: String, journeyId: String): HttpTransportResponse =
+    HttpTransportResponse(501, "")
 }
 
 interface SyncOutboxStore {
@@ -54,15 +57,32 @@ interface SyncOutboxStore {
   fun markLocationsSynced(ids: List<String>)
   fun markLocationsPermanentlyFailed(ids: List<String>)
   fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int): List<OutboxItemEntity> = emptyList()
+  fun getPendingOutboxCount(): Long = 0L
   fun markOutboxSynced(id: String) {}
   fun markOutboxFailed(id: String) {}
-  fun markOutboxRetry(id: String, retryCount: Int, nextAttemptAtElapsedMs: Long) {}
+  fun markOutboxRetry(
+    id: String,
+    retryCount: Int,
+    nextAttemptAtElapsedMs: Long,
+    nextAttemptAtWallMs: Long,
+    reason: String
+  ) {}
   fun getRetryState(key: String): SyncRetryState
   fun saveRetryState(key: String, state: SyncRetryState)
   fun recordLastSyncWallMs(wallMs: Long, elapsedMs: Long)
   fun recordClockSkewMs(skewMs: Long, elapsedMs: Long)
   fun recordSyncAudit(action: String, detail: String, wallMs: Long)
+  fun getActiveJourneyId(): String? = null
+  fun markContactAcknowledged(journeyId: String, nowWallMs: Long) {}
+  fun incrementMetric(metric: String, amount: Long = 1L, nowWallMs: Long) {}
+  fun getCircuitBreaker(): SyncCircuitBreakerState = SyncCircuitBreakerState()
+  fun saveCircuitBreaker(state: SyncCircuitBreakerState) {}
 }
+
+data class SyncCircuitBreakerState(
+  val consecutiveFailures: Int = 0,
+  val openUntilElapsedMs: Long = 0L
+)
 
 data class SyncRetryState(
   val retryCount: Int = 0,
@@ -112,20 +132,49 @@ class SyncEngine(
 ) {
   private val refreshMutex = Any()
 
+  @Synchronized
   fun syncPending(forceImmediate: Boolean = false): SyncOutcome {
     var session = tokenStore.getSession() ?: return SyncOutcome.Unauthenticated
+    session = syncContactAcknowledgement(session)
 
     val nowElapsed = clock.elapsedRealtimeMs()
-    val retryState = outboxStore.getRetryState(RETRY_KEY_LOCATIONS)
-    if (!forceImmediate && retryState.nextAttemptElapsedMs > nowElapsed) {
-      return SyncOutcome.BackoffActive(retryState.nextAttemptElapsedMs - nowElapsed)
+    val outboxResult = syncPriorityOutbox(session)
+    if (outboxResult.retryLater) {
+      return SyncOutcome.RetryLater(
+        1,
+        outboxResult.retryDelayMs,
+        outboxResult.failureReason ?: "OUTBOX_RETRY"
+      )
+    }
+    // Do not let a location batch run while priority work remains queued.
+    if (outboxResult.hasMore) {
+      return SyncOutcome.Synced(outboxResult.processed, outboxResult.duplicateCount, 0, null)
     }
 
-    val pending = outboxStore.getUnsyncedLocations(batchSize.coerceIn(1, 100))
-    val outboxResult = syncJourneyOutbox(session)
+    val circuit = outboxStore.getCircuitBreaker()
+    if (!forceImmediate && circuit.openUntilElapsedMs > nowElapsed) {
+      return if (outboxResult.processed > 0) {
+        SyncOutcome.Synced(outboxResult.processed, outboxResult.duplicateCount, 0, null)
+      } else {
+        SyncOutcome.RetryLater(1, circuit.openUntilElapsedMs - nowElapsed, "BACKEND_CIRCUIT_OPEN")
+      }
+    }
+
+    val retryState = outboxStore.getRetryState(RETRY_KEY_LOCATIONS)
+    if (!forceImmediate && retryState.nextAttemptElapsedMs > nowElapsed) {
+      return if (outboxResult.processed > 0 || outboxResult.duplicateCount > 0) {
+        SyncOutcome.Synced(outboxResult.processed, outboxResult.duplicateCount, 0, null)
+      } else {
+        SyncOutcome.BackoffActive(retryState.nextAttemptElapsedMs - nowElapsed)
+      }
+    }
+
+    val pending = outboxStore.getUnsyncedLocations(
+      minOf(batchSize.coerceIn(1, OutboxQueuePolicy.MAX_LOCATION_BATCH_RECORDS), OutboxQueuePolicy.MAX_LOCATION_BATCH_RECORDS)
+    )
     if (pending.isEmpty()) {
-      return if (outboxResult > 0) {
-        SyncOutcome.Synced(outboxResult, 0, 0, null)
+      return if (outboxResult.processed > 0 || outboxResult.duplicateCount > 0) {
+        SyncOutcome.Synced(outboxResult.processed, outboxResult.duplicateCount, 0, null)
       } else {
         SyncOutcome.NothingToSync
       }
@@ -182,12 +231,18 @@ class SyncEngine(
     }
 
     return when (response.statusCode) {
-      in 200..299 -> handleBatchSuccess(
-        responseBody = response.body,
-        pending = pending,
-        reqStartWall = reqStartWall,
-        reqEndWall = reqEndWall
-      )
+      in 200..299 -> {
+        val locationOutcome = handleBatchSuccess(
+          responseBody = response.body,
+          pending = pending,
+          reqStartWall = reqStartWall,
+          reqEndWall = reqEndWall
+        )
+        locationOutcome.copy(
+          acceptedCount = locationOutcome.acceptedCount + outboxResult.processed,
+          duplicateCount = locationOutcome.duplicateCount + outboxResult.duplicateCount
+        )
+      }
       400, 404, 422 -> {
         // Permanent payload rejection (do not infinite-retry malformed records)
         outboxStore.markLocationsPermanentlyFailed(pending.map { it.id })
@@ -210,62 +265,183 @@ class SyncEngine(
     }
   }
 
-  private fun syncJourneyOutbox(initialSession: StoredAuthSession): Int {
+  private fun syncContactAcknowledgement(initialSession: StoredAuthSession): StoredAuthSession {
+    val journeyId = outboxStore.getActiveJourneyId() ?: return initialSession
+    var session = initialSession
+    val response = try {
+      transport.getContactAcknowledgement(session.baseUrl, session.accessToken, journeyId)
+    } catch (_: IOException) {
+      return session
+    }
+    val resolved = if (response.statusCode == 401) {
+      refreshSingleFlight(session)?.let { refreshed ->
+        session = refreshed
+        try { transport.getContactAcknowledgement(session.baseUrl, session.accessToken, journeyId) } catch (_: IOException) { return session }
+      } ?: return session
+    } else response
+    if (resolved.statusCode in 200..299) {
+      val acknowledged = try { JSONObject(resolved.body).optBoolean("acknowledged", false) } catch (_: Throwable) { false }
+      if (acknowledged) outboxStore.markContactAcknowledged(journeyId, clock.wallClockMs())
+    }
+    return session
+  }
+
+  private data class OutboxDrainResult(
+    val processed: Int = 0,
+    val duplicateCount: Int = 0,
+    val hasMore: Boolean = false,
+    val retryLater: Boolean = false,
+    val retryDelayMs: Long = 0L,
+    val failureReason: String? = null
+  )
+
+  private fun syncPriorityOutbox(initialSession: StoredAuthSession): OutboxDrainResult {
     var session = initialSession
     val nowElapsed = clock.elapsedRealtimeMs()
     val nowWall = clock.wallClockMs()
-    val items = outboxStore.getReadyOutboxItems(nowElapsed, nowWall, 25)
-    var syncedCount = 0
+    val items = outboxStore.getReadyOutboxItems(
+      nowElapsed,
+      nowWall,
+      OutboxQueuePolicy.MAX_BATCH_ITEMS + 1
+    )
+    if (items.isEmpty()) return OutboxDrainResult()
 
-    for (item in items) {
-      if (!item.type.startsWith("journey.")) continue
+    val circuit = outboxStore.getCircuitBreaker()
+    val emergencyProbe = items.firstOrNull()?.let { OutboxQueuePolicy.isEmergency(it.type) } == true
+    if (circuit.openUntilElapsedMs > nowElapsed && !emergencyProbe) {
+      return OutboxDrainResult(
+        hasMore = true,
+        retryLater = true,
+        retryDelayMs = circuit.openUntilElapsedMs - nowElapsed,
+        failureReason = "BACKEND_CIRCUIT_OPEN"
+      )
+    }
+
+    val batch = items.take(OutboxQueuePolicy.MAX_BATCH_ITEMS)
+    var processed = 0
+    var duplicates = 0
+    for (item in batch) {
+      val supported = item.type.startsWith("journey.") ||
+        item.type.startsWith("emergency.") ||
+        item.type.startsWith("escalation.") ||
+        item.type.startsWith("alert.") ||
+        item.type.startsWith("health.") ||
+        item.type == "notification.event"
+      if (!supported) {
+        outboxStore.markOutboxFailed(item.id)
+        outboxStore.recordSyncAudit("sync.unsupported_outbox_type", item.type, nowWall)
+        continue
+      }
       val parsed = try {
         JSONObject(item.payload)
       } catch (_: Throwable) {
         outboxStore.markOutboxFailed(item.id)
+        outboxStore.recordSyncAudit("sync.invalid_outbox_payload", item.type, nowWall)
         continue
       }
-      val method = parsed.optString("method", "POST")
+      val method = parsed.optString("method", "POST").uppercase()
       val apiPath = parsed.optString("path", "")
       val body = parsed.optJSONObject("body")?.toString() ?: "{}"
-      if (apiPath.isBlank()) {
+      if (apiPath.isBlank() || !apiPath.startsWith("/api/v1/")) {
         outboxStore.markOutboxFailed(item.id)
+        outboxStore.recordSyncAudit("sync.invalid_outbox_path", item.type, nowWall)
         continue
       }
 
       val url = "${session.baseUrl.trimEnd('/')}$apiPath"
-      var resp = try {
+      var response = try {
         transport.sendOutboxRequest(method, url, session.accessToken, item.id, body)
-      } catch (_: IOException) {
-        val delayMs = min(maxBackoffMs, (baseBackoffMs * 2.0.pow(item.retryCount)).toLong())
-        outboxStore.markOutboxRetry(item.id, item.retryCount + 1, nowElapsed + delayMs)
-        break
+      } catch (error: IOException) {
+        return retryOutbox(item, nowElapsed, nowWall, "NETWORK_IO:${error.message ?: "unavailable"}", items.size > batch.size)
       }
-
-      if (resp.statusCode == 401) {
-        session = refreshSingleFlight(session) ?: break
-        resp = try {
+      if (response.statusCode == 401) {
+        session = refreshSingleFlight(session) ?: return OutboxDrainResult(
+          hasMore = true,
+          retryLater = true,
+          retryDelayMs = 30_000L,
+          failureReason = "AUTH_REFRESH_FAILED"
+        )
+        response = try {
           transport.sendOutboxRequest(method, url, session.accessToken, item.id, body)
-        } catch (_: IOException) {
-          break
+        } catch (error: IOException) {
+          return retryOutbox(item, nowElapsed, nowWall, "NETWORK_IO_AFTER_REFRESH:${error.message ?: "unavailable"}", items.size > batch.size)
         }
       }
 
-      when (resp.statusCode) {
-        in 200..299, 409 -> {
+      when {
+        response.statusCode in 200..299 -> {
+          val duplicate = try {
+            JSONObject(response.body).optBoolean("duplicate", false)
+          } catch (_: Throwable) { false }
           outboxStore.markOutboxSynced(item.id)
-          syncedCount += 1
+          processed += 1
+          if (duplicate) {
+            duplicates += 1
+            outboxStore.incrementMetric("sync.duplicate_events", 1L, nowWall)
+          }
+          outboxStore.saveCircuitBreaker(SyncCircuitBreakerState())
         }
-        400, 404, 422 -> outboxStore.markOutboxFailed(item.id)
-        403 -> break
-        else -> {
-          val delayMs = min(maxBackoffMs, (baseBackoffMs * 2.0.pow(item.retryCount)).toLong())
-          outboxStore.markOutboxRetry(item.id, item.retryCount + 1, nowElapsed + delayMs)
-          break
+        response.statusCode == 409 -> {
+          outboxStore.markOutboxSynced(item.id)
+          processed += 1
+          duplicates += 1
+          outboxStore.incrementMetric("sync.duplicate_events", 1L, nowWall)
+          outboxStore.saveCircuitBreaker(SyncCircuitBreakerState())
         }
+        OutboxQueuePolicy.isPermanentFailure(response.statusCode) || response.statusCode == 403 -> {
+          outboxStore.markOutboxFailed(item.id)
+          outboxStore.recordSyncAudit(
+            "sync.outbox_permanent_failure",
+            "type=${item.type};http=${response.statusCode}",
+            nowWall
+          )
+        }
+        else -> return retryOutbox(
+          item,
+          nowElapsed,
+          nowWall,
+          "HTTP_${response.statusCode}",
+          items.size > batch.size
+        )
       }
     }
-    return syncedCount
+    return OutboxDrainResult(
+      processed = processed,
+      duplicateCount = duplicates,
+      // A full batch yields to a subsequent WorkManager run before any locations are sent.
+      hasMore = items.size > batch.size || batch.size == OutboxQueuePolicy.MAX_BATCH_ITEMS
+    )
+  }
+
+  private fun retryOutbox(
+    item: OutboxItemEntity,
+    nowElapsed: Long,
+    nowWall: Long,
+    reason: String,
+    hasMore: Boolean
+  ): OutboxDrainResult {
+    val attempts = item.retryCount + 1
+    if (attempts >= OutboxQueuePolicy.MAX_ATTEMPTS) {
+      outboxStore.markOutboxFailed(item.id)
+      outboxStore.recordSyncAudit("sync.outbox_retry_exhausted", "type=${item.type};reason=$reason", nowWall)
+      return OutboxDrainResult(hasMore = hasMore)
+    }
+    val delayMs = OutboxQueuePolicy.retryDelayMs(attempts, jitterProvider())
+    outboxStore.markOutboxRetry(item.id, attempts, nowElapsed + delayMs, nowWall + delayMs, reason)
+    val current = outboxStore.getCircuitBreaker()
+    val failures = current.consecutiveFailures + 1
+    val openUntil = if (failures >= OutboxQueuePolicy.CIRCUIT_FAILURE_THRESHOLD) {
+      nowElapsed + OutboxQueuePolicy.CIRCUIT_OPEN_MS
+    } else current.openUntilElapsedMs
+    outboxStore.saveCircuitBreaker(SyncCircuitBreakerState(failures, openUntil))
+    outboxStore.incrementMetric("sync.failures", 1L, nowWall)
+    tokenStore.updateLastSyncError(reason)
+    return OutboxDrainResult(
+      hasMore = true,
+      retryLater = true,
+      retryDelayMs = delayMs,
+      failureReason = reason
+    )
   }
 
   /**
@@ -349,6 +525,8 @@ class SyncEngine(
     }
 
     outboxStore.saveRetryState(RETRY_KEY_LOCATIONS, SyncRetryState(0, 0L))
+    outboxStore.saveCircuitBreaker(SyncCircuitBreakerState())
+    outboxStore.incrementMetric("sync.success", 1L, reqEndWall)
     val elapsed = clock.elapsedRealtimeMs()
     outboxStore.recordLastSyncWallMs(reqEndWall, elapsed)
     tokenStore.updateLastSyncError(null)
@@ -441,6 +619,17 @@ class SyncEngine(
       RETRY_KEY_LOCATIONS,
       SyncRetryState(retryCount = nextAttempt, nextAttemptElapsedMs = nowElapsed + delayMs)
     )
+    val breaker = outboxStore.getCircuitBreaker()
+    val failures = breaker.consecutiveFailures + 1
+    outboxStore.saveCircuitBreaker(
+      SyncCircuitBreakerState(
+        failures,
+        if (failures >= OutboxQueuePolicy.CIRCUIT_FAILURE_THRESHOLD) {
+          nowElapsed + OutboxQueuePolicy.CIRCUIT_OPEN_MS
+        } else breaker.openUntilElapsedMs
+      )
+    )
+    outboxStore.incrementMetric("sync.failures", 1L, clock.wallClockMs())
     tokenStore.updateLastSyncError(reason)
     return SyncOutcome.RetryLater(nextAttempt, delayMs, reason)
   }

@@ -16,6 +16,9 @@
     },
     {
       "path": "../auth"
+    },
+    {
+      "path": "../synchronization"
     }
   ],
   "include": ["src/**/*.ts"],

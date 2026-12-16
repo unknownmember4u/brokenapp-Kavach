@@ -9,6 +9,10 @@ import {
 } from "@kavach/auth";
 import type { PrimarySubjectResolver } from "@kavach/location";
 import {
+  resolveDestinationTombstoneConflict,
+  resolveJourneyDeviceAuthority
+} from "@kavach/synchronization";
+import {
   generateUuidV7,
   type DestinationCategory,
   type EtaConfidence,
@@ -122,6 +126,7 @@ export interface UpsertDestinationInput {
   preferredRouteMode: RouteMode;
   category: DestinationCategory;
   isDefault: boolean;
+  version?: number;
 }
 
 export interface JourneyEventRecord {
@@ -157,7 +162,9 @@ export interface JourneyRepository {
 
 export interface DestinationRepository {
   listByUser(userId: string): Promise<SavedDestination[]>;
+  findById?(userId: string, destinationId: string): Promise<SavedDestination | null>;
   upsert(dest: SavedDestination): Promise<SavedDestination>;
+  softDeleteById?(userId: string, destinationId: string, deletedAt: string): Promise<boolean>;
   deleteById(userId: string, destinationId: string): Promise<boolean>;
 }
 
@@ -303,6 +310,25 @@ export class JourneyService {
     const becameTerminal =
       !isTerminalJourneyState(existing.state) && isTerminalJourneyState(nextState);
     const completedAt = becameTerminal ? nowIso : existing.completedAt;
+
+    // Device-authoritative journey merge: reject strictly older stale ETA replays when
+    // no explicit state transition is carried and an existing newer etaCalculatedAt exists.
+    if (!patch.state && patch.etaCalculatedAt && existing.etaCalculatedAt) {
+      const authority = resolveJourneyDeviceAuthority(
+        {
+          ...existing,
+          ...(patch.currentEta !== undefined ? { currentEta: patch.currentEta } : {}),
+          updatedAt: patch.etaCalculatedAt
+        },
+        {
+          ...existing,
+          updatedAt: existing.etaCalculatedAt
+        }
+      );
+      if (!authority.applied && authority.reason === "stale_rejected") {
+        throw new ConflictError("Stale device journey update rejected");
+      }
+    }
 
     const updated = await this.repository.updateJourney(
       journeyId,
@@ -549,8 +575,20 @@ export class DestinationService {
     }
     const nowDate = this.now();
     const nowIso = nowDate.toISOString();
+    const id = input.id ?? generateUuidV7(nowDate.getTime());
+    const existing = this.repository.findById
+      ? await this.repository.findById(actor.userId, id)
+      : null;
+
+    const resolvedVersion =
+      input.version !== undefined
+        ? input.version
+        : existing && !existing.deletedAt
+          ? (existing.version ?? 1) + 1
+          : (existing?.version ?? 1);
+
     const entity: SavedDestination = {
-      id: input.id ?? generateUuidV7(nowDate.getTime()),
+      id,
       userId: actor.userId,
       name: input.name,
       address: input.address,
@@ -560,9 +598,27 @@ export class DestinationService {
       preferredRouteMode: input.preferredRouteMode,
       category: input.category,
       isDefault: input.isDefault || input.category !== "custom",
-      createdAt: nowIso,
+      version: resolvedVersion,
+      deletedAt: null,
+      createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso
     };
+
+    if (existing) {
+      const outcome = resolveDestinationTombstoneConflict(entity, existing);
+      if (!outcome.applied) {
+        if (outcome.reason === "idempotent_replay") {
+          return outcome.winning;
+        }
+        throw new ConflictError(
+          outcome.reason === "tombstone_protected"
+            ? "Cannot resurrect tombstoned destination with stale version"
+            : "Stale destination version rejected"
+        );
+      }
+      return this.repository.upsert(outcome.winning);
+    }
+
     return this.repository.upsert(entity);
   }
 
@@ -570,7 +626,9 @@ export class DestinationService {
     if (actor.role !== "primary") {
       throw new AuthorizationError("Only primary users manage saved destinations");
     }
-    const deleted = await this.repository.deleteById(actor.userId, destinationId);
+    const deleted = this.repository.softDeleteById
+      ? await this.repository.softDeleteById(actor.userId, destinationId, this.now().toISOString())
+      : await this.repository.deleteById(actor.userId, destinationId);
     if (!deleted) {
       throw new NotFoundError("Destination not found");
     }

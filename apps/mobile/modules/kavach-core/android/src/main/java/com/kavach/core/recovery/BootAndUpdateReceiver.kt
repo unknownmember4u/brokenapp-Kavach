@@ -1,10 +1,12 @@
 package com.kavach.core.recovery
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import com.kavach.core.db.RecoveryEventEntity
+import com.kavach.core.notification.SmsQueueWorker
 import com.kavach.core.service.KavachCoreRuntime
 import com.kavach.core.service.LocationForegroundService
 import java.util.UUID
@@ -21,6 +23,7 @@ class BootAndUpdateReceiver : BroadcastReceiver() {
       Intent.ACTION_MY_PACKAGE_REPLACED -> "my_package_replaced"
       Intent.ACTION_TIME_CHANGED -> "clock_changed"
       Intent.ACTION_TIMEZONE_CHANGED -> "timezone_changed"
+      AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> "exact_alarm_permission_changed"
       else -> return
     }
 
@@ -29,9 +32,18 @@ class BootAndUpdateReceiver : BroadcastReceiver() {
     val nowElapsed = SystemClock.elapsedRealtime()
     val nowWall = System.currentTimeMillis()
     val recoveredJourney = runtime.journeyRecoveryManager.recover(triggerSource, nowElapsed, nowWall)
-    if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) {
-      return
+    val afterBoot = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
+    runtime.escalationManager.reconcile(
+      nowElapsed,
+      nowWall,
+      clockChanged = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED,
+      afterBoot = afterBoot
+    )
+    if (afterBoot) {
+      runtime.dao.reconcileSmsAfterRestart()
+      SmsQueueWorker.enqueueReady(appCtx)
     }
+    if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) return
     val sharingEnabled = runtime.dao.isLocationSharingEnabled()
     val journeyId = recoveredJourney?.id ?: runtime.dao.getActiveJourneyId()
 

@@ -26,6 +26,7 @@ Pure logic modules must be isolated from Android framework singletons and I/O so
 - **Only release builds on the real `REF-LOW` primary device count as performance evidence** (never debug builds or emulators).
 - Matrix (PRD 15.3–15.5): foreground, background, screen locked, battery saver on, internet disabled, mobile data disabled, Wi-Fi only, GPS disabled, SIM removed, dual-SIM, reboot, process kill, force-stop honesty, low battery, poor indoor GPS.
 - Emergency testing (PRD 15.4): **Never test automated calling against real emergency services (`112`).** Use dedicated test SIM recipients only.
+- Phase 7 drill matrix: at least **50 release-build SOS activations** on the real primary device with configured test recipients, covering hold completion below/inside/above the 1–3 s range, cancellation inside/outside the 5 s window, duplicate holds, SMS permission denied, SIM removed, internet off, process kill at each activation boundary, reboot recovery, contact acknowledgement, and cancellation/resolution propagation. Every drill must be visibly labelled as a test; no real emergency number may be dialled or receive SMS.
 
 ## 4. Performance Budget Gates (Addendum A.2)
 

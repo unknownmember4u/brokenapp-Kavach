@@ -8,9 +8,12 @@ import type {
 } from "@kavach/auth";
 import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@kavach/contacts";
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
+import { isEmergencyChannelTransitionAllowed, type EmergencyEventRecord } from "@kavach/emergency";
 import { isActiveJourneyState, type JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
 import type { GeocodeCacheEntry, RouteCacheEntry } from "@kavach/routing";
+import { resolveSettingsLww, type ConflictResolutionOutcome } from "@kavach/synchronization";
+import { generateUuidV7 } from "@kavach/shared-types";
 import type {
   AuditEventRecord,
   DeviceHealthSnapshot,
@@ -20,9 +23,15 @@ import type {
   LocationRecord,
   RouteCoordinate,
   SavedDestination,
-  TrustedContactSummary
+  TrustedContactSummary,
+  UserSettingsRecord
 } from "@kavach/shared-types";
-import type { RepositoryBundle, StoredIdempotencyRecord } from "./types.js";
+import type {
+  NotificationHistoryRecord,
+  RepositoryBundle,
+  StoredIdempotencyRecord,
+  WebPushSubscriptionRecord
+} from "./types.js";
 
 /**
  * Concurrency-safe in-memory store mirroring PostgreSQL constraints
@@ -55,6 +64,15 @@ export class MemoryStore {
   private readonly journeys = new Map<string, JourneySummary>();
   private readonly journeyEvents: JourneyEventRecord[] = [];
   private readonly savedDestinations = new Map<string, SavedDestination>();
+  private readonly userSettings = new Map<string, UserSettingsRecord>();
+  private readonly heartbeatAlerts: Array<{
+    id: string;
+    userId: string;
+    lastHeartbeatAt: string | null;
+    elapsedMs: number;
+    thresholdMs: number;
+    alertedAt: string;
+  }> = [];
   private readonly geocodeCache = new Map<string, GeocodeCacheEntry>();
   private readonly routeCache = new Map<string, RouteCacheEntry>();
   private readonly idempotencyRecords = new Map<
@@ -637,7 +655,7 @@ export class MemoryStore {
   // --- Destinations ---
   async listSavedDestinationsByUser(userId: string): Promise<SavedDestination[]> {
     return Array.from(this.savedDestinations.values())
-      .filter((d) => d.userId === userId)
+      .filter((d) => d.userId === userId && !d.deletedAt)
       .sort((a, b) => {
         if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
         return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
@@ -645,20 +663,160 @@ export class MemoryStore {
       .map((d) => ({ ...d }));
   }
 
+  async findSavedDestinationById(
+    userId: string,
+    destinationId: string
+  ): Promise<SavedDestination | null> {
+    const existing = this.savedDestinations.get(destinationId);
+    if (!existing || existing.userId !== userId) return null;
+    return { ...existing };
+  }
+
   async upsertSavedDestination(dest: SavedDestination): Promise<SavedDestination> {
     const prev = this.savedDestinations.get(dest.id);
     const saved: SavedDestination = {
       ...dest,
+      version: dest.version ?? (prev ? (prev.version ?? 1) + 1 : 1),
+      deletedAt: dest.deletedAt ?? null,
       createdAt: prev?.createdAt ?? dest.createdAt
     };
     this.savedDestinations.set(saved.id, saved);
     return { ...saved };
   }
 
-  async deleteSavedDestination(userId: string, destinationId: string): Promise<boolean> {
+  async softDeleteSavedDestination(
+    userId: string,
+    destinationId: string,
+    deletedAt: string
+  ): Promise<boolean> {
     const existing = this.savedDestinations.get(destinationId);
-    if (!existing || existing.userId !== userId) return false;
-    return this.savedDestinations.delete(destinationId);
+    if (!existing || existing.userId !== userId || existing.deletedAt) return false;
+    this.savedDestinations.set(destinationId, {
+      ...existing,
+      version: (existing.version ?? 1) + 1,
+      deletedAt,
+      updatedAt: deletedAt
+    });
+    return true;
+  }
+
+  async deleteSavedDestination(userId: string, destinationId: string): Promise<boolean> {
+    return this.softDeleteSavedDestination(userId, destinationId, new Date().toISOString());
+  }
+
+  // --- User Settings (Versioned LWW) ---
+  async getUserSettings(userId: string): Promise<UserSettingsRecord | null> {
+    const row = this.userSettings.get(userId);
+    return row ? { ...row } : null;
+  }
+
+  async upsertUserSettingsLww(incoming: UserSettingsRecord): Promise<{
+    record: UserSettingsRecord;
+    outcome: ConflictResolutionOutcome<UserSettingsRecord>;
+  }> {
+    const current = this.userSettings.get(incoming.userId) ?? null;
+    const outcome = resolveSettingsLww(incoming, current);
+    if (outcome.applied) {
+      this.userSettings.set(incoming.userId, { ...outcome.winning });
+    }
+    return { record: { ...outcome.winning }, outcome };
+  }
+
+  // --- Heartbeat Monitor & Retention ---
+  async getSubjectHeartbeatInfo(
+    userId: string,
+    activeWindowMs = 30 * 60_000
+  ): Promise<{ activeSharing: boolean; lastHeartbeatAt: string | null }> {
+    const activeJourney = Array.from(this.journeys.values()).find(
+      (j) => j.userId === userId && isActiveJourneyState(j.state)
+    );
+    const latestHealth =
+      Array.from(this.healthSnapshots.values())
+        .filter((h) => {
+          const dev = this.devices.get(h.deviceId);
+          return dev?.userId === userId;
+        })
+        .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))[0] ?? null;
+
+    const latestLoc =
+      Array.from(this.locations.values())
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))[0] ?? null;
+
+    const candidates = [latestHealth?.recordedAt ?? null, latestLoc?.receivedAt ?? null].filter(
+      (x): x is string => x !== null
+    );
+    candidates.sort((a, b) => Date.parse(b) - Date.parse(a));
+    const lastHeartbeatAt = candidates[0] ?? null;
+
+    const nowMs = Date.now();
+    const recentSignal =
+      lastHeartbeatAt !== null && nowMs - Date.parse(lastHeartbeatAt) <= activeWindowMs;
+    const activeSharing = Boolean(activeJourney || recentSignal);
+    return { activeSharing, lastHeartbeatAt };
+  }
+
+  async listActivePrimaryUsers(): Promise<
+    Array<{ userId: string; activeSharing: boolean; lastHeartbeatAt: string | null }>
+  > {
+    const userIds = new Set<string>();
+    for (const user of this.users.values()) {
+      if (user.role === "primary") userIds.add(user.id);
+    }
+    const results: Array<{
+      userId: string;
+      activeSharing: boolean;
+      lastHeartbeatAt: string | null;
+    }> = [];
+    for (const userId of userIds) {
+      const info = await this.getSubjectHeartbeatInfo(userId);
+      if (info.activeSharing) {
+        results.push({ userId, ...info });
+      }
+    }
+    return results;
+  }
+
+  async hasRecentHeartbeatAlert(userId: string, sinceIso: string): Promise<boolean> {
+    const sinceMs = Date.parse(sinceIso);
+    return this.heartbeatAlerts.some(
+      (alert) => alert.userId === userId && Date.parse(alert.alertedAt) >= sinceMs
+    );
+  }
+
+  async recordHeartbeatAlert(params: {
+    id: string;
+    userId: string;
+    lastHeartbeatAt: string | null;
+    elapsedMs: number;
+    thresholdMs: number;
+    alertedAt: string;
+  }): Promise<void> {
+    this.heartbeatAlerts.push({ ...params });
+  }
+
+  async pruneHeartbeatRetention(params: {
+    locationCutoffIso: string;
+    heartbeatCutoffIso: string;
+  }): Promise<{ locationsDeleted: number; alertsDeleted: number }> {
+    const locCutoff = Date.parse(params.locationCutoffIso);
+    let locationsDeleted = 0;
+    for (const [id, loc] of this.locations) {
+      if (Date.parse(loc.recordedAt) < locCutoff) {
+        this.locations.delete(id);
+        locationsDeleted += 1;
+      }
+    }
+    const alertCutoff = Date.parse(params.heartbeatCutoffIso);
+    let alertsDeleted = 0;
+    for (let i = this.heartbeatAlerts.length - 1; i >= 0; i -= 1) {
+      const item = this.heartbeatAlerts[i];
+      if (item && Date.parse(item.alertedAt) < alertCutoff) {
+        this.heartbeatAlerts.splice(i, 1);
+        alertsDeleted += 1;
+      }
+    }
+    return { locationsDeleted, alertsDeleted };
   }
 
   // --- Geocode Cache ---
@@ -750,7 +908,222 @@ export class MemoryStore {
 export function createMemoryRepositoryBundle(
   store: MemoryStore = new MemoryStore()
 ): RepositoryBundle {
+  const emergencyRows = new Map<string, EmergencyEventRecord>();
+  const cloneEmergency = (event: EmergencyEventRecord): EmergencyEventRecord => ({
+    ...event,
+    payload: { ...event.payload },
+    channels: event.channels.map((channel) => ({ ...channel })),
+    timeline: event.timeline.map((entry) => ({ ...entry, detail: { ...entry.detail } }))
+  });
+  const emergencyRepo: RepositoryBundle["emergencyRepo"] = {
+    async createEmergency(input) {
+      const existing = emergencyRows.get(input.id);
+      if (existing) return { event: cloneEmergency(existing), inserted: false };
+      const record = cloneEmergency(input);
+      emergencyRows.set(record.id, record);
+      return { event: cloneEmergency(record), inserted: true };
+    },
+    async getEmergency(id) {
+      const event = emergencyRows.get(id);
+      return event ? cloneEmergency(event) : null;
+    },
+    async listEmergencies(primaryUserId, limit) {
+      return Array.from(emergencyRows.values())
+        .filter((event) => event.userId === primaryUserId)
+        .sort((a, b) => Date.parse(b.activatedAt) - Date.parse(a.activatedAt))
+        .slice(0, limit)
+        .map(cloneEmergency);
+    },
+    async transitionEmergency(params) {
+      const current = emergencyRows.get(params.id);
+      if (
+        !current ||
+        current.version !== params.expectedVersion ||
+        current.status === "cancelled" ||
+        current.status === "resolved"
+      ) {
+        return current ? cloneEmergency(current) : null;
+      }
+      const updated: EmergencyEventRecord = {
+        ...current,
+        status: params.status,
+        version: current.version + 1,
+        cancelledAt: params.status === "cancelled" ? params.createdAt : current.cancelledAt,
+        resolvedAt: params.status === "resolved" ? params.createdAt : current.resolvedAt,
+        updatedAt: params.createdAt,
+        timeline: [
+          ...current.timeline,
+          {
+            id: generateUuidV7(Date.parse(params.createdAt)),
+            type: `emergency_${params.status}`,
+            actorUserId: params.actorUserId,
+            status: params.status,
+            createdAt: params.createdAt,
+            detail: {}
+          }
+        ]
+      };
+      emergencyRows.set(updated.id, updated);
+      return cloneEmergency(updated);
+    },
+    async acknowledgeEmergency(params) {
+      const current = emergencyRows.get(params.id);
+      if (!current || current.acknowledgedAt) return current ? cloneEmergency(current) : null;
+      if (current.status === "cancelled" || current.status === "resolved") {
+        return cloneEmergency(current);
+      }
+      const updated: EmergencyEventRecord = {
+        ...current,
+        status: "acknowledged",
+        acknowledgedAt: params.createdAt,
+        updatedAt: params.createdAt,
+        timeline: [
+          ...current.timeline,
+          {
+            id: generateUuidV7(Date.parse(params.createdAt)),
+            type: "contact_acknowledged",
+            actorUserId: params.actorUserId,
+            status: "acknowledged",
+            createdAt: params.createdAt,
+            detail: {}
+          }
+        ]
+      };
+      emergencyRows.set(updated.id, updated);
+      return cloneEmergency(updated);
+    },
+    async updateEmergencyChannel(params) {
+      const current = emergencyRows.get(params.id);
+      if (!current || current.status === "cancelled" || current.status === "resolved") return;
+      const existing = current.channels.find(
+        (item) => item.channel === params.channel && item.recipient === params.recipient
+      );
+      if (existing && !isEmergencyChannelTransitionAllowed(existing.status, params.status)) return;
+      const channel = {
+        id: existing?.id ?? generateUuidV7(Date.parse(params.updatedAt)),
+        channel: params.channel,
+        recipient: params.recipient,
+        status: existing
+          ? isEmergencyChannelTransitionAllowed(existing.status, params.status)
+            ? params.status
+            : existing.status
+          : params.status,
+        attempts: Math.max(existing?.attempts ?? 0, params.attempts),
+        updatedAt: params.updatedAt,
+        failureReason: params.failureReason ?? null
+      };
+      const channels = existing
+        ? current.channels.map((item) => (item.id === existing.id ? channel : item))
+        : [...current.channels, channel];
+      const updated: EmergencyEventRecord = {
+        ...current,
+        channels,
+        updatedAt: params.updatedAt,
+        timeline: [
+          ...current.timeline,
+          {
+            id: generateUuidV7(Date.parse(params.updatedAt)),
+            type: `channel.${params.channel}`,
+            actorUserId: null,
+            status: channel.status,
+            createdAt: params.updatedAt,
+            detail: { channel: params.channel, attempts: params.attempts }
+          }
+        ]
+      };
+      emergencyRows.set(updated.id, updated);
+    }
+  };
+
+  const notificationRows = new Map<string, NotificationHistoryRecord>();
+  const subscriptions = new Map<string, WebPushSubscriptionRecord>();
+  const contactAcknowledgements = new Set<string>();
+  const notificationRepo: RepositoryBundle["notificationRepo"] = {
+    async upsertPushSubscription(subscription) {
+      subscriptions.set(subscription.endpoint, { ...subscription });
+    },
+    async revokePushSubscription(userId, endpoint) {
+      const existing = subscriptions.get(endpoint);
+      if (existing?.userId === userId) subscriptions.delete(endpoint);
+    },
+    async listPushSubscriptions(userId) {
+      return Array.from(subscriptions.values())
+        .filter((item) => item.userId === userId)
+        .map((item) => ({ ...item }));
+    },
+    async createNotification(event) {
+      const existing = Array.from(notificationRows.values()).find(
+        (item) => item.eventKey === event.eventKey
+      );
+      if (existing)
+        return { record: { ...existing, payload: { ...existing.payload } }, inserted: false };
+      const record: NotificationHistoryRecord = {
+        ...event,
+        payload: { ...event.payload },
+        attempts: 0,
+        lastAttemptAt: null,
+        sentAt: null,
+        acknowledgedAt: null,
+        failureReason: null
+      };
+      notificationRows.set(record.id, record);
+      return { record: { ...record, payload: { ...record.payload } }, inserted: true };
+    },
+    async markNotificationAttempt(params) {
+      const existing = notificationRows.get(params.id);
+      if (!existing) return;
+      notificationRows.set(params.id, {
+        ...existing,
+        status: params.status,
+        attempts: params.attempts,
+        lastAttemptAt: params.attemptedAt,
+        nextAttemptAt: params.nextAttemptAt,
+        sentAt: params.status === "sent" ? params.attemptedAt : existing.sentAt,
+        failureReason: params.failureReason ?? null
+      });
+    },
+    async listNotifications(primaryUserId, limit) {
+      return Array.from(notificationRows.values())
+        .filter((item) => item.primaryUserId === primaryUserId)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, limit)
+        .map((item) => ({ ...item, payload: { ...item.payload } }));
+    },
+    async listPendingNotifications(nowIso, limit) {
+      return Array.from(notificationRows.values())
+        .filter(
+          (item) =>
+            ((item.status === "queued" || item.status === "failed") &&
+              Date.parse(item.nextAttemptAt) <= Date.parse(nowIso)) ||
+            (item.status === "sending" &&
+              item.lastAttemptAt !== null &&
+              Date.parse(item.lastAttemptAt) <= Date.parse(nowIso) - 120_000)
+        )
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+        .slice(0, limit)
+        .map((item) => ({ ...item, payload: { ...item.payload } }));
+    },
+    async acknowledgeContact(primaryUserId, contactUserId, journeyId, nowIso) {
+      contactAcknowledgements.add(`${primaryUserId}:${contactUserId}:${journeyId}`);
+      for (const [id, item] of notificationRows) {
+        if (
+          item.primaryUserId === primaryUserId &&
+          item.contactUserId === contactUserId &&
+          item.journeyId === journeyId
+        ) {
+          notificationRows.set(id, { ...item, status: "acknowledged", acknowledgedAt: nowIso });
+        }
+      }
+    },
+    async hasContactAcknowledged(primaryUserId, journeyId) {
+      return Array.from(contactAcknowledgements).some(
+        (entry) => entry.startsWith(`${primaryUserId}:`) && entry.endsWith(`:${journeyId}`)
+      );
+    }
+  };
   return {
+    emergencyRepo,
+    notificationRepo,
     auditRepo: store,
     authRepo: store,
     deviceRepo: {
@@ -788,8 +1161,24 @@ export function createMemoryRepositoryBundle(
     },
     destinationRepo: {
       listByUser: (userId) => store.listSavedDestinationsByUser(userId),
+      findById: (userId, destinationId) => store.findSavedDestinationById(userId, destinationId),
       upsert: (dest) => store.upsertSavedDestination(dest),
+      softDeleteById: (userId, destinationId, deletedAt) =>
+        store.softDeleteSavedDestination(userId, destinationId, deletedAt),
       deleteById: (userId, destinationId) => store.deleteSavedDestination(userId, destinationId)
+    },
+    userSettingsRepo: {
+      getByUser: (userId) => store.getUserSettings(userId),
+      upsertLww: (incoming) => store.upsertUserSettingsLww(incoming)
+    },
+    heartbeatMonitorRepo: {
+      listActivePrimaryUsers: () => store.listActivePrimaryUsers(),
+      getSubjectHeartbeatInfo: (userId, activeWindowMs) =>
+        store.getSubjectHeartbeatInfo(userId, activeWindowMs),
+      hasRecentHeartbeatAlert: (userId, sinceIso) =>
+        store.hasRecentHeartbeatAlert(userId, sinceIso),
+      recordHeartbeatAlert: (params) => store.recordHeartbeatAlert(params),
+      pruneRetention: (params) => store.pruneHeartbeatRetention(params)
     },
     geocodeCacheRepo: {
       get: (queryKey, nowMs) => store.getCachedGeocode(queryKey, nowMs),

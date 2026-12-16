@@ -170,6 +170,67 @@ export interface NativeCoreStateSnapshot {
   activeJourneyProgress?: NativeJourneyProgress | null;
 }
 
+export interface NativeNotificationHistoryItem {
+  id: string;
+  eventKey: string;
+  journeyId: string | null;
+  eventType: string;
+  channel: string;
+  title: string;
+  body: string;
+  status: string;
+  contextJson: string;
+  createdWallMs: number;
+  updatedWallMs: number;
+}
+
+export interface NativeEscalationTiming {
+  firstAfterEtaMs: number;
+  reminderAfterMs: number;
+  finalAfterMs: number;
+}
+
+export interface NativeEscalationStatus {
+  stage: number;
+  journeyId: string | null;
+  deadlineWallMs: number | null;
+  contactAcknowledged: boolean;
+  response: string | null;
+  timing: NativeEscalationTiming;
+  warnings: string[];
+}
+
+export interface NativeSmsSegmentEstimate {
+  encoding: "GSM-7" | "UCS-2";
+  segments: number;
+  units: number;
+  singlePartCapacity: number;
+  multipartCapacity: number;
+}
+
+export interface NativeSmsQueueItem {
+  id: string;
+  messageType: string;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  segmentCount: number;
+  failureReason: string | null;
+  createdWallMs: number;
+  deliveredWallMs: number | null;
+}
+
+export interface NativeSmsPlatformStatus {
+  simState: string;
+  smsCapable: boolean;
+  smsPermissionGranted: boolean;
+  phoneStatePermissionGranted: boolean;
+  signalLevel: number | null;
+  selectionRequired: boolean;
+  selectedSubscriptionId: number | null;
+  subscriptions: Array<{ subscriptionId: number; label: string }>;
+}
+
 export interface NativeSessionStatus {
   authenticated: boolean;
   userId: string | null;
@@ -180,6 +241,20 @@ export interface NativeSessionStatus {
   lastSyncWallMs: number | null;
   pendingOutboxCount: number;
   lastSyncError: string | null;
+}
+
+export interface NativeLocalMetricsSummary {
+  counters: Record<string, number>;
+  latestSamples: Record<string, number>;
+  integrityEventCount: number;
+  lastIntegrityEventType: string | null;
+}
+
+export interface NativeDataIntegrityReport {
+  healthy: boolean;
+  issues: string[];
+  recovered: boolean;
+  preservedEmergencyCount: number;
 }
 
 export interface StorageBenchmarkMetrics {
@@ -261,6 +336,29 @@ interface KavachCoreNativeModule {
   extendJourneyEta?(journeyId: string, extendMinutes: number): NativeCoreStateSnapshot;
   confirmJourneyArrival?(journeyId: string): NativeCoreStateSnapshot;
   cancelJourney?(journeyId: string): NativeCoreStateSnapshot;
+  configureEscalationTiming?(
+    firstAfterEtaMs: number,
+    reminderAfterMs: number,
+    finalAfterMs: number
+  ): Pick<NativeEscalationStatus, "timing" | "warnings">;
+  getEscalationStatus?(): NativeEscalationStatus;
+  respondToEscalation?(
+    journeyId: string,
+    response: string
+  ): { accepted: boolean; stage: number; response: string | null; deadlineWallMs: number | null };
+  listNotificationHistory?(): NativeNotificationHistoryItem[];
+  previewSmsSegments?(eventType: string): NativeSmsSegmentEstimate | null;
+  estimateSmsSegments?(body: string): NativeSmsSegmentEstimate;
+  getSmsPlatformStatus?(): NativeSmsPlatformStatus;
+  retryPendingSms?(): boolean;
+  setSmsSubscriptionId?(subscriptionId: number | null): boolean;
+  listSmsQueueHistory?(): NativeSmsQueueItem[];
+  openTrustedContactDialer?(): boolean;
+  open112Dialer?(): boolean;
+  openExactAlarmSettings?(): boolean;
+  getLocalMetricsSummary?(): NativeLocalMetricsSummary;
+  runDataIntegrityCheck?(): NativeDataIntegrityReport;
+  pruneNonEmergencyForLowStorage?(): number;
   addListener?(
     eventName: "onStateUpdate",
     listener: (snapshot: NativeCoreStateSnapshot) => void
@@ -555,6 +653,118 @@ const KavachCore = {
 
   cancelJourney(journeyId: string): NativeCoreStateSnapshot | null {
     return nativeModule?.cancelJourney ? nativeModule.cancelJourney(journeyId) : null;
+  },
+
+  getEscalationStatus(): NativeEscalationStatus {
+    return (
+      nativeModule?.getEscalationStatus?.() ?? {
+        stage: 0,
+        journeyId: null,
+        deadlineWallMs: null,
+        contactAcknowledged: false,
+        response: null,
+        timing: { firstAfterEtaMs: 180_000, reminderAfterMs: 300_000, finalAfterMs: 300_000 },
+        warnings: ["KAVACH_CORE_UNAVAILABLE"]
+      }
+    );
+  },
+
+  configureEscalationTiming(timing: NativeEscalationTiming) {
+    return (
+      nativeModule?.configureEscalationTiming?.(
+        timing.firstAfterEtaMs,
+        timing.reminderAfterMs,
+        timing.finalAfterMs
+      ) ?? { timing, warnings: ["KAVACH_CORE_UNAVAILABLE"] }
+    );
+  },
+
+  respondToEscalation(journeyId: string, response: string) {
+    return (
+      nativeModule?.respondToEscalation?.(journeyId, response) ?? {
+        accepted: false,
+        stage: 0,
+        response: null,
+        deadlineWallMs: null
+      }
+    );
+  },
+
+  listNotificationHistory(): NativeNotificationHistoryItem[] {
+    return nativeModule?.listNotificationHistory?.() ?? [];
+  },
+
+  previewSmsSegments(eventType: string): NativeSmsSegmentEstimate | null {
+    return nativeModule?.previewSmsSegments?.(eventType) ?? null;
+  },
+
+  estimateSmsSegments(body: string): NativeSmsSegmentEstimate | null {
+    return nativeModule?.estimateSmsSegments?.(body) ?? null;
+  },
+
+  getSmsPlatformStatus(): NativeSmsPlatformStatus {
+    return (
+      nativeModule?.getSmsPlatformStatus?.() ?? {
+        simState: "unknown",
+        smsCapable: false,
+        smsPermissionGranted: false,
+        phoneStatePermissionGranted: false,
+        signalLevel: null,
+        selectionRequired: false,
+        selectedSubscriptionId: null,
+        subscriptions: []
+      }
+    );
+  },
+
+  retryPendingSms(): boolean {
+    return nativeModule?.retryPendingSms?.() ?? false;
+  },
+
+  setSmsSubscriptionId(subscriptionId: number | null): boolean {
+    return nativeModule?.setSmsSubscriptionId?.(subscriptionId) ?? false;
+  },
+
+  listSmsQueueHistory(): NativeSmsQueueItem[] {
+    return nativeModule?.listSmsQueueHistory?.() ?? [];
+  },
+
+  openTrustedContactDialer(): boolean {
+    return nativeModule?.openTrustedContactDialer?.() ?? false;
+  },
+
+  open112Dialer(): boolean {
+    return nativeModule?.open112Dialer?.() ?? false;
+  },
+
+  openExactAlarmSettings(): boolean {
+    return nativeModule?.openExactAlarmSettings?.() ?? false;
+  },
+
+  getLocalMetricsSummary(): NativeLocalMetricsSummary {
+    return (
+      nativeModule?.getLocalMetricsSummary?.() ?? {
+        counters: {},
+        latestSamples: {},
+        integrityEventCount: 0,
+        lastIntegrityEventType: null
+      }
+    );
+  },
+
+  runDataIntegrityCheck(): NativeDataIntegrityReport {
+    return (
+      nativeModule?.runDataIntegrityCheck?.() ?? {
+        healthy: true,
+        issues: [],
+        recovered: false,
+        preservedEmergencyCount: 0
+      }
+    );
+  },
+
+  pruneNonEmergencyForLowStorage(): number {
+    return nativeModule?.pruneNonEmergencyForLowStorage?.() ?? 0;
   },
 
   subscribeToStateUpdates(listener: (snapshot: NativeCoreStateSnapshot) => void): () => void {

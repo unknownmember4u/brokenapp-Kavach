@@ -4,8 +4,8 @@ import {
   snapCoordinateToRouteForDisplay
 } from "@kavach/shared-types";
 import { Camera, GeoJSONSource, Layer, Map } from "@maplibre/maplibre-react-native";
-import { useEffect, useMemo } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import KavachCore, { type NativeCoreStateSnapshot } from "../../modules/kavach-core";
 import { configurePrivateTileAuth, resolvePrivateMapStyle } from "../map/mapStyles";
 
@@ -27,6 +27,44 @@ export function ActiveJourneyScreen({
   const journey = snapshot.activeJourney;
   const progress = snapshot.activeJourneyProgress;
   const fix = snapshot.latestLocation;
+  const escalation = KavachCore.getEscalationStatus();
+  const notificationHistory = KavachCore.listNotificationHistory().filter(
+    (item) => item.journeyId === journey?.id
+  );
+  const smsHistory = KavachCore.listSmsQueueHistory().slice(0, 3);
+  const smsPlatform = KavachCore.getSmsPlatformStatus();
+  const assistanceSms = KavachCore.previewSmsSegments("need_assistance");
+  const sosSms = KavachCore.previewSmsSegments("sos_activated");
+  const [firstMinutes, setFirstMinutes] = useState(
+    String(escalation.timing.firstAfterEtaMs / 60_000)
+  );
+  const [reminderMinutes, setReminderMinutes] = useState(
+    String(escalation.timing.reminderAfterMs / 60_000)
+  );
+  const [finalMinutes, setFinalMinutes] = useState(String(escalation.timing.finalAfterMs / 60_000));
+  const [timingNotice, setTimingNotice] = useState<string | null>(null);
+
+  const saveEscalationTiming = () => {
+    const values = [firstMinutes, reminderMinutes, finalMinutes].map((value) => Number(value));
+    if (values.some((value) => !Number.isInteger(value) || value < 1 || value > 1440)) {
+      setTimingNotice("Enter whole minutes from 1 to 1440.");
+      return;
+    }
+    const result = KavachCore.configureEscalationTiming({
+      firstAfterEtaMs: (values[0] ?? 0) * 60_000,
+      reminderAfterMs: (values[1] ?? 0) * 60_000,
+      finalAfterMs: (values[2] ?? 0) * 60_000
+    });
+    setTimingNotice(
+      result.warnings.length > 0 ? result.warnings.join(", ") : "Escalation timing saved."
+    );
+  };
+
+  const respond = (response: string) => {
+    if (!journey) return;
+    KavachCore.respondToEscalation(journey.id, response);
+    onSnapshotUpdated(KavachCore.getCurrentState());
+  };
 
   const sessionStatus = KavachCore.getSessionStatus();
   const authHeader = KavachCore.getTileAuthHeader();
@@ -281,14 +319,115 @@ export function ActiveJourneyScreen({
         </Text>
       </View>
 
+      <View style={styles.card}>
+        <Text style={styles.value}>Escalation · Stage {escalation.stage}</Text>
+        <Text style={styles.meta}>
+          {escalation.stage === 4
+            ? `Stopped on response: ${escalation.response ?? "response recorded"}`
+            : escalation.deadlineWallMs
+              ? `Next check: ${new Date(escalation.deadlineWallMs).toLocaleTimeString()}`
+              : "Monitoring until the ETA grace period ends."}
+        </Text>
+        {escalation.contactAcknowledged ? (
+          <Text style={styles.meta}>
+            Trusted contact acknowledged. This does not mark you safe.
+          </Text>
+        ) : null}
+        <Text style={styles.meta}>Timing configuration (minutes after ETA / prior alert)</Text>
+        <View style={styles.timingRow}>
+          <Text style={styles.meta}>First</Text>
+          <TextInput
+            testID="escalation-first-minutes"
+            keyboardType="number-pad"
+            value={firstMinutes}
+            onChangeText={setFirstMinutes}
+            style={styles.timingInput}
+          />
+          <Text style={styles.meta}>Reminder</Text>
+          <TextInput
+            testID="escalation-reminder-minutes"
+            keyboardType="number-pad"
+            value={reminderMinutes}
+            onChangeText={setReminderMinutes}
+            style={styles.timingInput}
+          />
+          <Text style={styles.meta}>Final</Text>
+          <TextInput
+            testID="escalation-final-minutes"
+            keyboardType="number-pad"
+            value={finalMinutes}
+            onChangeText={setFinalMinutes}
+            style={styles.timingInput}
+          />
+        </View>
+        <Pressable
+          testID="save-escalation-timing"
+          style={styles.chipBtn}
+          onPress={saveEscalationTiming}
+        >
+          <Text style={styles.chipText}>Save escalation timings</Text>
+        </Pressable>
+        {timingNotice ? <Text style={styles.meta}>{timingNotice}</Text> : null}
+        {escalation.warnings.map((warning) => (
+          <Text key={warning} style={styles.warning}>
+            {warning.replaceAll("_", " ")}
+          </Text>
+        ))}
+        {escalation.warnings.includes("EXACT_ALARM_UNAVAILABLE_WORKMANAGER_FALLBACK_INEXACT") ? (
+          <Pressable style={styles.chipBtn} onPress={() => KavachCore.openExactAlarmSettings()}>
+            <Text style={styles.chipText}>Review exact alarm access</Text>
+          </Pressable>
+        ) : null}
+        <Text style={styles.meta}>
+          SMS: {smsPlatform.smsPermissionGranted ? "permission granted" : "permission required"} ·
+          SIM {smsPlatform.simState} · signal {smsPlatform.signalLevel ?? "unknown"}
+          {smsPlatform.selectionRequired ? " · choose a SIM before sending" : ""}
+        </Text>
+        {smsPlatform.subscriptions.map((subscription) => (
+          <Pressable
+            key={subscription.subscriptionId}
+            style={styles.chipBtn}
+            onPress={() => {
+              KavachCore.setSmsSubscriptionId(subscription.subscriptionId);
+              KavachCore.retryPendingSms();
+            }}
+          >
+            <Text style={styles.chipText}>
+              {smsPlatform.selectedSubscriptionId === subscription.subscriptionId
+                ? "Selected: "
+                : "Use "}
+              {subscription.label}
+            </Text>
+          </Pressable>
+        ))}
+        {notificationHistory.slice(0, 3).map((item) => (
+          <Text key={item.eventKey} style={styles.meta}>
+            {item.title} · {item.status} · {new Date(item.createdWallMs).toLocaleTimeString()}
+          </Text>
+        ))}
+        {smsHistory.map((item) => (
+          <Text key={item.id} style={styles.meta}>
+            SMS {item.messageType}: {item.status} · {item.segmentCount}{" "}
+            {item.segmentCount === 1 ? "segment" : "segments"} · {item.attempts}/{item.maxAttempts}{" "}
+            attempts
+            {item.failureReason ? ` · ${item.failureReason}` : ""}
+          </Text>
+        ))}
+      </View>
+
       <View style={styles.actionsGrid}>
+        <Pressable
+          testID="i-am-safe-btn"
+          style={[styles.actionBtn, styles.safeBtn]}
+          onPress={() => respond("safe")}
+        >
+          <Text style={styles.btnText}>I&apos;m Safe</Text>
+        </Pressable>
+
         <Pressable
           testID="extend-eta-btn"
           style={[styles.actionBtn, styles.extendBtn]}
-          onPress={() => {
-            const next = KavachCore.extendJourneyEta(journey.id, 15);
-            if (next) onSnapshotUpdated(next);
-          }}
+          onPress={() => respond("extend_eta")}
         >
           <Text style={styles.btnText}>Extend ETA (+15m)</Text>
         </Pressable>
@@ -296,12 +435,29 @@ export function ActiveJourneyScreen({
         <Pressable
           testID="confirm-arrival-btn"
           style={[styles.actionBtn, styles.arriveBtn]}
-          onPress={() => {
-            const next = KavachCore.confirmJourneyArrival(journey.id);
-            if (next) onSnapshotUpdated(next);
-          }}
+          onPress={() => respond("arrived")}
         >
           <Text style={styles.btnText}>I&apos;ve Arrived</Text>
+        </Pressable>
+
+        <Pressable
+          testID="need-assistance-btn"
+          style={[styles.actionBtn, styles.assistBtn]}
+          onPress={() => respond("need_assistance")}
+        >
+          <Text style={styles.btnText}>
+            Need Assistance{assistanceSms ? ` · SMS ~${assistanceSms.segments} segment(s)` : ""}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          testID="activate-sos-btn"
+          style={[styles.actionBtn, styles.sosBtn]}
+          onPress={() => respond("activate_sos")}
+        >
+          <Text style={styles.btnText}>
+            Activate SOS{sosSms ? ` · SMS ~${sosSms.segments} segment(s)` : ""}
+          </Text>
         </Pressable>
 
         <Pressable
@@ -313,6 +469,25 @@ export function ActiveJourneyScreen({
           }}
         >
           <Text style={styles.btnText}>Cancel Journey</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.value}>Manual calling</Text>
+        <Text style={styles.meta}>
+          KAVACH opens the dialer only. You choose whether to place the call; no call is automatic.
+        </Text>
+        <Pressable
+          style={[styles.actionBtn, styles.callBtn]}
+          onPress={() => KavachCore.openTrustedContactDialer()}
+        >
+          <Text style={styles.btnText}>Review trusted contact in dialer</Text>
+        </Pressable>
+        <Pressable
+          style={[styles.actionBtn, styles.cancelBtn]}
+          onPress={() => KavachCore.open112Dialer()}
+        >
+          <Text style={styles.btnText}>Manually dial 112</Text>
         </Pressable>
       </View>
     </ScrollView>
@@ -361,7 +536,22 @@ const styles = StyleSheet.create({
   },
   value: { fontSize: 15, fontWeight: "700", color: "#0f172a" },
   meta: { fontSize: 12, color: "#475569" },
+  warning: { fontSize: 11, color: "#b45309", fontWeight: "600" },
+  timingRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  timingInput: {
+    minWidth: 48,
+    borderWidth: 1,
+    borderColor: "#94a3b8",
+    borderRadius: 6,
+    padding: 5,
+    textAlign: "center",
+    color: "#0f172a"
+  },
   actionsGrid: { gap: 8 },
+  safeBtn: { backgroundColor: "#047857" },
+  assistBtn: { backgroundColor: "#b45309" },
+  sosBtn: { backgroundColor: "#b91c1c" },
+  callBtn: { backgroundColor: "#1d4ed8" },
   actionBtn: { paddingVertical: 13, borderRadius: 10, alignItems: "center" },
   primaryBtn: {
     backgroundColor: "#047857",

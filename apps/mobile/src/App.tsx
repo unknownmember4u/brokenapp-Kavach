@@ -4,12 +4,15 @@ import { SafeAreaView, StyleSheet, Text, View } from "react-native";
 import KavachCore, { type NativeCoreStateSnapshot } from "../modules/kavach-core";
 import { ActiveJourneyScreen } from "./screens/ActiveJourneyScreen";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen";
+import { EmergencyHistoryScreen } from "./screens/EmergencyHistoryScreen";
+import { EmergencyScreen } from "./screens/EmergencyScreen";
 import { HomeDashboardScreen } from "./screens/HomeDashboardScreen";
 import { JourneySetupScreen } from "./screens/JourneySetupScreen";
 import { LiveLocationScreen } from "./screens/LiveLocationScreen";
 import { MapFeasibilityScreen } from "./screens/MapFeasibilityScreen";
 import { OfflineMapsScreen } from "./screens/OfflineMapsScreen";
 import { OnboardingScreen } from "./screens/OnboardingScreen";
+import { SosScreen } from "./screens/SosScreen";
 
 type ScreenRoute =
   | "onboarding"
@@ -19,7 +22,10 @@ type ScreenRoute =
   | "live_map"
   | "offline_maps"
   | "diagnostics"
-  | "map_spike";
+  | "map_spike"
+  | "sos"
+  | "emergency_history"
+  | "emergency";
 
 export function App() {
   const pingResult = KavachCore.ping();
@@ -27,6 +33,7 @@ export function App() {
     KavachCore.isOnboardingCompleted() ? "home" : "onboarding"
   );
   const [offlineMapMode, setOfflineMapMode] = useState(false);
+  const [selectedEmergencyId, setSelectedEmergencyId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<NativeCoreStateSnapshot>(() =>
     KavachCore.getCurrentState()
   );
@@ -104,6 +111,25 @@ export function App() {
         />
       ) : route === "map_spike" ? (
         <MapFeasibilityScreen snapshot={snapshot} onBack={() => setRoute("home")} />
+      ) : route === "sos" ? (
+        <SosScreen
+          onOpenEmergency={(id) => {
+            setSelectedEmergencyId(id);
+            setRoute("emergency");
+          }}
+          onOpenHistory={() => setRoute("emergency_history")}
+          onBack={() => setRoute("home")}
+        />
+      ) : route === "emergency_history" ? (
+        <EmergencyHistoryScreen
+          onOpenEmergency={(id) => {
+            setSelectedEmergencyId(id);
+            setRoute("emergency");
+          }}
+          onBack={() => setRoute("home")}
+        />
+      ) : route === "emergency" ? (
+        <EmergencyScreen emergencyId={selectedEmergencyId} onBack={() => setRoute("home")} />
       ) : (
         <HomeDashboardScreen
           snapshot={snapshot}
@@ -121,6 +147,14 @@ export function App() {
             setRoute("live_map");
           }}
           onOpenOfflineMaps={() => setRoute("offline_maps")}
+          onOpenSos={() => {
+            refreshState();
+            setRoute("sos");
+          }}
+          onOpenEmergencyHistory={() => {
+            refreshState();
+            setRoute("emergency_history");
+          }}
           onOpenDiagnostics={() => {
             refreshState();
             setRoute("diagnostics");

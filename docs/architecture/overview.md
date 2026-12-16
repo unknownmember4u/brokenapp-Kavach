@@ -46,16 +46,23 @@ sequenceDiagram
   User->>Core: Complete SOS Hold
   Core->>DB: BEGIN TX -> Insert emergency_events + outbox + sms_queue (UUIDv7)
   DB-->>Core: COMMIT (<= 1s p95, P-10)
+  Core->>Core: Capture latest/last-known fix, enter SchedulerMode.SOS, post persistent notification
   par Cellular SMS Fallback
     Core->>SMS: Hand off SMS payload (<= 3s typical, P-11)
     SMS-->>Core: Radio/Delivery Intent Status
-    Core->>DB: Update sms_queue status honestly
+    Core->>DB: Update sms_queue/channel status honestly (intent launch is not sent/delivered)
   and Internet Sync
     Core->>API: POST /api/v1/emergency/events (Idempotency-Key: UUIDv7)
+    API-->>PWA: SSE emergency.updated (critical)
     API-->>Core: 200 OK (canonical event)
     Core->>DB: Mark outbox & emergency_events synced=1
   end
+  User->>Core: Cancel (default 5s window) or Resolve
+  Core->>API: POST /events/:id/cancel|resolve (idempotent terminal transition)
+  API-->>PWA: SSE emergency.updated (cancelled/resolved)
 ```
+
+TEST SOS uses the same durable sequence but visibly labels every local/remote/SMS payload as a drill and addresses **only** explicitly configured test recipients. It never contacts emergency services and never opens a call intent. Calling trusted contact or 112 is always a separate, explicit `ACTION_DIAL` user action in the UI; there is no automatic emergency-call path.
 
 ## 3. Non-Negotiable Architecture Rules
 

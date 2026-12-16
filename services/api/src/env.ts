@@ -33,7 +33,10 @@ const envSchema = z.object({
   TRAFFIC_ROUTING_BASE_URL: z.string().url().optional(),
   TRAFFIC_ROUTING_API_KEY: z.string().min(1).optional(),
   ROUTING_TIMEOUT_MS: z.coerce.number().int().min(300).max(15_000).default(2500),
-  ROUTING_CACHE_TTL_MS: z.coerce.number().int().min(60_000).max(604_800_000).default(21_600_000)
+  ROUTING_CACHE_TTL_MS: z.coerce.number().int().min(60_000).max(604_800_000).default(21_600_000),
+  WEB_PUSH_VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  WEB_PUSH_VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+  WEB_PUSH_VAPID_SUBJECT: z.string().min(3).default("mailto:admin@kavach.invalid")
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

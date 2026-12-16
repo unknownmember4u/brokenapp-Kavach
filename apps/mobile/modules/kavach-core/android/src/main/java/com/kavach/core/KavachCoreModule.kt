@@ -15,6 +15,9 @@ import com.kavach.core.recovery.LocationWatchdogWorker
 import com.kavach.core.service.CoreRuntimeStateSnapshot
 import com.kavach.core.service.KavachCoreRuntime
 import com.kavach.core.service.LocationForegroundService
+import com.kavach.core.notification.EscalationManager
+import com.kavach.core.notification.SmsPlatform
+import com.kavach.core.notification.SmsSegmentCounter
 import com.kavach.core.sync.SyncWorker
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -266,6 +269,7 @@ class KavachCoreModule : Module() {
       }
       runtime.tokenStore.clearSession(null)
       SyncWorker.cancelAll(ctx)
+      runtime.dao.clearCachesOnRevocation(System.currentTimeMillis())
       sessionStatusToMap(
         runtime.tokenStore.getPublicStatus(
           lastSyncWallMs = runtime.dao.getLastSyncWallMs(),
@@ -321,6 +325,48 @@ class KavachCoreModule : Module() {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       ctx.startActivity(intent)
+      true
+    }
+
+    Function("openDialer") { number: String ->
+      val normalized = number.trim().replace(" ", "").replace("-", "")
+      require(normalized.matches(Regex("^\\+?[0-9*#]{1,20}$"))) { "Invalid dial target" }
+      val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$normalized")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      requireContext().startActivity(intent)
+      true
+    }
+
+    Function("openTrustedContactDialer") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val encrypted = runtime.dao.getEncryptedTrustedContactPhone() ?: return@Function false
+      val number = try { com.kavach.core.db.KeystoreFieldCipher().decrypt(encrypted) } catch (_: Throwable) { return@Function false }
+      if (!number.matches(Regex("^\\+?[0-9*#]{1,20}$"))) return@Function false
+      val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      requireContext().startActivity(intent)
+      true
+    }
+
+    Function("open112Dialer") {
+      val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      requireContext().startActivity(intent)
+      true
+    }
+
+    Function("openExactAlarmSettings") {
+      val ctx = requireContext()
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+          data = Uri.parse("package:${ctx.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+      }
       true
     }
 
@@ -462,6 +508,133 @@ class KavachCoreModule : Module() {
       )
     }
 
+    Function("configureEscalationTiming") { firstAfterEtaMs: Long, reminderAfterMs: Long, finalAfterMs: Long ->
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val timing = runtime.escalationManager.configure(firstAfterEtaMs, reminderAfterMs, finalAfterMs)
+      mapOf(
+        "firstAfterEtaMs" to timing.firstAfterEtaMs.toDouble(),
+        "reminderAfterMs" to timing.reminderAfterMs.toDouble(),
+        "finalAfterMs" to timing.finalAfterMs.toDouble(),
+        "warnings" to runtime.escalationManager.notificationWarnings()
+      )
+    }
+
+    Function("getEscalationStatus") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val journey = runtime.dao.getActiveJourney()
+      val state = journey?.let { runtime.dao.getEscalationState(it.id) }
+      val timing = runtime.escalationManager.getTiming()
+      mapOf(
+        "stage" to (state?.stage ?: 0),
+        "journeyId" to journey?.id,
+        "deadlineWallMs" to state?.deadlineWallMs?.toDouble(),
+        "contactAcknowledged" to (state?.contactAcknowledged ?: false),
+        "response" to state?.response,
+        "timing" to mapOf(
+          "firstAfterEtaMs" to timing.firstAfterEtaMs.toDouble(),
+          "reminderAfterMs" to timing.reminderAfterMs.toDouble(),
+          "finalAfterMs" to timing.finalAfterMs.toDouble()
+        ),
+        "warnings" to runtime.escalationManager.notificationWarnings()
+      )
+    }
+
+    Function("respondToEscalation") { journeyId: String, response: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val responseKey = com.kavach.core.db.UuidV7Generator.generate(System.currentTimeMillis())
+      val accepted = runtime.escalationManager.respond(
+        journeyId, responseKey, response,
+        SystemClock.elapsedRealtime(), System.currentTimeMillis()
+      )
+      if (accepted && runtime.tokenStore.getSession() != null) SyncWorker.enqueueImmediateSync(ctx)
+      val state = runtime.dao.getEscalationState(journeyId)
+      mapOf(
+        "accepted" to accepted,
+        "stage" to (state?.stage ?: 0),
+        "response" to state?.response,
+        "deadlineWallMs" to state?.deadlineWallMs?.toDouble()
+      )
+    }
+
+    Function("listNotificationHistory") {
+      KavachCoreRuntime.getInstance(requireContext()).escalationManager.listHistory().map { event ->
+        mapOf(
+          "id" to event.id, "eventKey" to event.eventKey, "journeyId" to event.journeyId,
+          "eventType" to event.eventType, "channel" to event.channel, "title" to event.title,
+          "body" to event.body, "status" to event.status, "contextJson" to event.contextJson,
+          "createdWallMs" to event.createdWallMs.toDouble(), "updatedWallMs" to event.updatedWallMs.toDouble()
+        )
+      }
+    }
+
+    Function("listSmsQueueHistory") {
+      KavachCoreRuntime.getInstance(requireContext()).dao.getRecentSmsQueue().map { item ->
+        mapOf(
+          "id" to item.id, "messageType" to item.messageType, "status" to item.status,
+          "attempts" to item.attempts, "maxAttempts" to item.maxAttempts,
+          "segmentCount" to item.segmentCount, "failureReason" to item.failureReason,
+          "createdWallMs" to item.createdWallMs.toDouble(),
+          "deliveredWallMs" to item.deliveredWallMs?.toDouble()
+        )
+      }
+    }
+
+    Function("previewSmsSegments") { eventType: String ->
+      val estimate = KavachCoreRuntime.getInstance(requireContext()).escalationManager.previewSmsSegments(eventType)
+      estimate?.let {
+        mapOf("encoding" to it.encoding, "segments" to it.segments, "units" to it.units,
+          "singlePartCapacity" to it.singlePartCapacity, "multipartCapacity" to it.multipartCapacity)
+      }
+    }
+
+    Function("estimateSmsSegments") { body: String ->
+      val estimate = SmsSegmentCounter.estimate(body)
+      mapOf(
+        "encoding" to estimate.encoding,
+        "segments" to estimate.segments,
+        "units" to estimate.units,
+        "singlePartCapacity" to estimate.singlePartCapacity,
+        "multipartCapacity" to estimate.multipartCapacity
+      )
+    }
+
+    Function("retryPendingSms") {
+      com.kavach.core.notification.SmsQueueWorker.enqueueReady(requireContext())
+      true
+    }
+
+    Function("getSmsPlatformStatus") {
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val status = SmsPlatform.status(ctx)
+      mapOf(
+        "simState" to status.simState,
+        "smsCapable" to status.smsCapable,
+        "smsPermissionGranted" to status.smsPermissionGranted,
+        "phoneStatePermissionGranted" to status.phoneStatePermissionGranted,
+        "signalLevel" to status.signalLevel,
+        "selectionRequired" to status.selectionRequired,
+        "selectedSubscriptionId" to runtime.dao.getConfigValue(EscalationManager.CONFIG_SMS_SUBSCRIPTION_ID)?.toIntOrNull(),
+        "subscriptions" to status.subscriptions.map { mapOf("subscriptionId" to it.first, "label" to it.second) }
+      )
+    }
+
+    Function("setSmsSubscriptionId") { subscriptionId: Int? ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val active = SmsPlatform.status(ctx).subscriptions
+      if (subscriptionId != null && active.none { it.first == subscriptionId }) {
+        throw IllegalArgumentException("Selected SIM is not active")
+      }
+      runtime.dao.setConfigValue(
+        EscalationManager.CONFIG_SMS_SUBSCRIPTION_ID,
+        subscriptionId?.toString() ?: "",
+        SystemClock.elapsedRealtime()
+      )
+      true
+    }
+
     Function("startJourney") {
       destinationId: String?,
       destinationName: String,
@@ -487,6 +660,8 @@ class KavachCoreModule : Module() {
         nowElapsedMs = nowElapsed,
         nowWallMs = nowWall
       )
+      runtime.escalationManager.reconcile(nowElapsed, nowWall)
+      runtime.escalationManager.recordOperationalEvent(journey.id, "journey_started", nowElapsed, nowWall)
       runtime.geofenceHelper.registerDestinationHint(
         journeyId = journey.id,
         lat = journey.destLat,
@@ -514,6 +689,7 @@ class KavachCoreModule : Module() {
         nowElapsedMs = SystemClock.elapsedRealtime(),
         nowWallMs = System.currentTimeMillis()
       )
+      runtime.escalationManager.reconcile(SystemClock.elapsedRealtime(), System.currentTimeMillis())
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(ctx)
       }
@@ -531,6 +707,7 @@ class KavachCoreModule : Module() {
       )
       if (updated != null) {
         runtime.geofenceHelper.clearDestinationHint(updated.id)
+        runtime.escalationManager.onJourneyTerminated(updated.id)
       }
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(ctx)
@@ -549,12 +726,28 @@ class KavachCoreModule : Module() {
       )
       if (updated != null) {
         runtime.geofenceHelper.clearDestinationHint(updated.id)
+        runtime.escalationManager.onJourneyTerminated(updated.id)
       }
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(ctx)
       }
       runtime.emitIfAllowed(force = true)
       snapshotToMap(runtime.buildSnapshot())
+    }
+
+    Function("getLocalMetricsSummary") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.getLocalMetricsSummary()
+    }
+
+    Function("runDataIntegrityCheck") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.runDataIntegrityCheckAndRecover(System.currentTimeMillis())
+    }
+
+    Function("pruneNonEmergencyForLowStorage") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.pruneNonEmergencyForLowStorage(System.currentTimeMillis())
     }
   }
 

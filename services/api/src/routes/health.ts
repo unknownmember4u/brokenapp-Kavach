@@ -4,15 +4,18 @@ import {
   deviceHealthHeartbeatSchema,
   emptyAckResponseSchema,
   healthResponseSchema,
+  heartbeatStatusResponseSchema,
   subjectQuerySchema
 } from "@kavach/validation";
 import type { FastifyInstance, preHandlerHookHandler } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import type { HeartbeatMonitorService } from "../health/heartbeat-monitor.js";
 import { requireActor } from "./auth-guard.js";
 
 export function registerHealthRoutes(
   app: FastifyInstance,
   deviceHealthService: DeviceHealthService,
+  heartbeatMonitor: HeartbeatMonitorService,
   authenticate: preHandlerHookHandler
 ): void {
   const typed = app.withTypeProvider<ZodTypeProvider>();
@@ -60,6 +63,22 @@ export function registerHealthRoutes(
     handler: async (request) => {
       const actor = requireActor(request);
       return deviceHealthService.getLatest(actor, request.query.subjectUserId);
+    }
+  });
+
+  typed.route({
+    method: "GET",
+    url: `${API_BASE_PATH}/health/heartbeat-status`,
+    preHandler: [authenticate],
+    schema: {
+      querystring: subjectQuerySchema,
+      response: {
+        200: heartbeatStatusResponseSchema
+      }
+    },
+    handler: async (request) => {
+      const actor = requireActor(request);
+      return heartbeatMonitor.getHeartbeatStatus(actor, request.query.subjectUserId);
     }
   });
 }

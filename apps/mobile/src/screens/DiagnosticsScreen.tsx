@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import KavachCore, {
   type NativeCoreStateSnapshot,
+  type NativeDataIntegrityReport,
+  type NativeLocalMetricsSummary,
   type StorageBenchmarkReport
 } from "../../modules/kavach-core";
 
@@ -11,13 +13,39 @@ interface DiagnosticsScreenProps {
   onBack: () => void;
 }
 
+function formatConnectivityLabel(connectivityState: string): string {
+  switch (connectivityState) {
+    case "online_wifi":
+      return "Online (Wi-Fi)";
+    case "online_cellular":
+      return "Online (Cellular)";
+    case "online_backend_unreachable":
+      return "Online (Backend Unreachable)";
+    case "captive_portal":
+      return "Captive Portal Login Required";
+    case "offline":
+      return "Offline";
+    default:
+      return "Unknown";
+  }
+}
+
 export function DiagnosticsScreen({ snapshot, onRefresh, onBack }: DiagnosticsScreenProps) {
   const [benchReport, setBenchReport] = useState<StorageBenchmarkReport | null>(null);
+  const [integrityReport, setIntegrityReport] = useState<NativeDataIntegrityReport | null>(null);
+  const [metricsSummary, setMetricsSummary] = useState<NativeLocalMetricsSummary>(() =>
+    KavachCore.getLocalMetricsSummary()
+  );
   const { health } = snapshot;
 
   const handleBenchmark = () => {
     const result = KavachCore.runStorageBenchmark(1000);
     setBenchReport(result);
+  };
+
+  const handleIntegrityCheck = () => {
+    setIntegrityReport(KavachCore.runDataIntegrityCheck());
+    setMetricsSummary(KavachCore.getLocalMetricsSummary());
   };
 
   return (
@@ -49,14 +77,19 @@ export function DiagnosticsScreen({ snapshot, onRefresh, onBack }: DiagnosticsSc
         <Text style={styles.line}>
           Battery Optimization Exempt: {health.batteryOptimizationIgnored ? "Yes" : "No (OEM risk)"}
         </Text>
-        <Text style={styles.line}>Connectivity (read-only OS): {health.connectivityState}</Text>
+        <Text style={styles.line}>
+          Connectivity: {formatConnectivityLabel(health.connectivityState)} (
+          {health.connectivityState})
+        </Text>
         <Text style={styles.line}>
           Service Running: {String(health.serviceRunning)} · Heartbeat:{" "}
           {health.serviceHeartbeatElapsedMs ?? "none"}
         </Text>
         <Text style={styles.line}>
-          Last Fix (wall ms): {health.lastFixWallMs ?? "none"} · Last Sync:{" "}
-          {health.lastSyncWallMs ?? "none (Phase 1 offline-only)"}
+          Last Fix (wall ms): {health.lastFixWallMs ?? "none"} · Last Successful Sync:{" "}
+          {health.lastSyncWallMs
+            ? new Date(health.lastSyncWallMs).toLocaleTimeString()
+            : "never synced"}
         </Text>
         <Text style={styles.warningText}>
           Warnings: {health.warnings.length > 0 ? health.warnings.join(", ") : "None"}
@@ -103,6 +136,55 @@ export function DiagnosticsScreen({ snapshot, onRefresh, onBack }: DiagnosticsSc
             Tap above on the real device to record P-16 insert timings.
           </Text>
         )}
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>SQLite Integrity & Privacy-Preserving Local Metrics</Text>
+        <Pressable
+          testID="run-integrity-check-btn"
+          style={styles.actionBtn}
+          onPress={handleIntegrityCheck}
+        >
+          <Text style={styles.actionBtnText}>Run SQLite Integrity Check</Text>
+        </Pressable>
+        {integrityReport ? (
+          <Text style={styles.line}>
+            Integrity:{" "}
+            {integrityReport.healthy
+              ? "Healthy (quick_check ok)"
+              : `Recovered (${integrityReport.issues.join(", ")})`}{" "}
+            · Preserved emergency records: {integrityReport.preservedEmergencyCount}
+          </Text>
+        ) : null}
+        <Text style={styles.line}>
+          Location Accepted: {metricsSummary.counters["location.accepted"] ?? 0} · Rejected:{" "}
+          {metricsSummary.counters["location.rejected"] ?? 0}
+        </Text>
+        <Text style={styles.line}>
+          Sync Success: {metricsSummary.counters["sync.success"] ?? 0} · Failures:{" "}
+          {metricsSummary.counters["sync.failures"] ?? 0} · Duplicates:{" "}
+          {metricsSummary.counters["sync.duplicate_events"] ?? 0}
+        </Text>
+        <Text style={styles.line}>
+          SMS Sent: {metricsSummary.counters["sms.sent"] ?? 0} · Failed:{" "}
+          {metricsSummary.counters["sms.failed"] ?? 0} · False Delays:{" "}
+          {metricsSummary.counters["journey.false_delays"] ?? 0} · Recoveries:{" "}
+          {metricsSummary.counters["service.recovery_attempts"] ?? 0}
+        </Text>
+        <Text style={styles.line}>
+          Latest Accuracy (m):{" "}
+          {metricsSummary.latestSamples["location.accuracy_m"] != null
+            ? Math.round(metricsSummary.latestSamples["location.accuracy_m"])
+            : "n/a"}{" "}
+          · Freshness (ms):{" "}
+          {metricsSummary.latestSamples["location.freshness_ms"] != null
+            ? Math.round(metricsSummary.latestSamples["location.freshness_ms"])
+            : "n/a"}{" "}
+          · ETA Error (s):{" "}
+          {metricsSummary.latestSamples["eta.error_s"] != null
+            ? Math.round(metricsSummary.latestSamples["eta.error_s"])
+            : "n/a"}
+        </Text>
       </View>
 
       <View style={styles.card}>

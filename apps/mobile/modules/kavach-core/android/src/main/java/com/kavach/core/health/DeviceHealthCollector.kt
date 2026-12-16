@@ -155,18 +155,60 @@ class DeviceHealthCollector(
     return try {
       val active = cm.activeNetwork ?: return "offline"
       val caps = cm.getNetworkCapabilities(active) ?: return "offline"
-      when {
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "online_wifi"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "online_cellular"
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "online_wifi"
-        else -> "offline"
-      }
+      val isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+      val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+      val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+      val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+      val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+      val circuitOpen = isCircuitBreakerCurrentlyOpen()
+
+      classifyConnectivity(
+        hasNetwork = true,
+        hasInternet = hasInternet,
+        isCaptivePortal = isCaptivePortal,
+        isValidated = isValidated,
+        isWifi = isWifi,
+        isCellular = isCellular,
+        circuitBreakerOpen = circuitOpen
+      )
     } catch (_: Throwable) {
       "unknown"
     }
   }
 
+  private fun isCircuitBreakerCurrentlyOpen(): Boolean {
+    val raw = dao.getConfigValue("sync_circuit_breaker") ?: return false
+    val parts = raw.split(':')
+    val openUntilElapsed = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+    return openUntilElapsed > SystemClock.elapsedRealtime()
+  }
+
   private fun isGranted(ctx: Context, permission: String): Boolean {
     return ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+  }
+
+  companion object {
+    /**
+     * Pure classifier distinguishing all Phase 8 connectivity states:
+     * offline, captive_portal, online_backend_unreachable, online_wifi, online_cellular.
+     */
+    fun classifyConnectivity(
+      hasNetwork: Boolean,
+      hasInternet: Boolean,
+      isCaptivePortal: Boolean,
+      isValidated: Boolean,
+      isWifi: Boolean,
+      isCellular: Boolean,
+      circuitBreakerOpen: Boolean
+    ): String {
+      if (!hasNetwork || !hasInternet) return "offline"
+      if (isCaptivePortal) return "captive_portal"
+      if (circuitBreakerOpen || !isValidated) return "online_backend_unreachable"
+      return when {
+        isWifi -> "online_wifi"
+        isCellular -> "online_cellular"
+        else -> "online_wifi"
+      }
+    }
   }
 }

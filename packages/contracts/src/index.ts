@@ -21,16 +21,35 @@ import {
   deviceRegisterSchema,
   deviceReplaceResponseSchema,
   deviceReplaceSchema,
+  emergencyActionResponseSchema,
+  emergencyChannelUpdateSchema,
+  emergencyEventCreateResponseSchema,
   emergencyEventCreateSchema,
   emergencyEventResponseSchema,
+  emergencyHistoryQuerySchema,
+  emergencyHistoryResponseSchema,
   emergencyResolveSchema,
   emptyAckResponseSchema,
   healthResponseSchema,
+  heartbeatStatusResponseSchema,
   locationBatchIngestResponseSchema,
   locationBatchIngestSchema,
   locationHistoryResponseSchema,
   locationRecordInputSchema,
   locationRecordResponseSchema,
+  notificationAcknowledgedResponseSchema,
+  notificationAcknowledgementQuerySchema,
+  notificationAcknowledgementResponseSchema,
+  notificationAcknowledgeSchema,
+  notificationEventCreateResponseSchema,
+  notificationEventCreateSchema,
+  notificationHistoryItemSchema,
+  notificationHistoryQuerySchema,
+  notificationHistoryResponseSchema,
+  webPushPublicKeySchema,
+  webPushSubscriptionDeleteSchema,
+  webPushSubscriptionResponseSchema,
+  webPushSubscriptionSchema,
   journeyAcknowledgeSchema,
   journeyCreateSchema,
   journeyPatchSchema,
@@ -44,13 +63,15 @@ import {
   savedDestinationSchema,
   trustedContactListResponseSchema,
   trustedContactSummarySchema,
-  userProfileSchema
+  userProfileSchema,
+  userSettingsResponseSchema,
+  userSettingsUpsertSchema
 } from "@kavach/validation";
 import { z } from "zod";
 
 export const API_BASE_PATH = "/api/v1" as const;
 
-export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface EndpointContract {
   id: string;
@@ -64,6 +85,7 @@ export interface EndpointContract {
   supportsIdempotencyKeyHeader: boolean;
   paginated?: boolean;
   requestSchema?: keyof typeof OPENAPI_SCHEMA_REGISTRY;
+  querySchema?: keyof typeof OPENAPI_SCHEMA_REGISTRY;
   responseSchema: keyof typeof OPENAPI_SCHEMA_REGISTRY;
 }
 
@@ -110,10 +132,31 @@ export const OPENAPI_SCHEMA_REGISTRY = {
   RoutingEstimateRequest: routingEstimateRequestSchema,
   RoutingEstimateResponse: routingEstimateResponseSchema,
   RoutingProviderStatus: routingProviderStatusSchema,
+  HeartbeatStatusResponse: heartbeatStatusResponseSchema,
+  UserSettingsUpsertRequest: userSettingsUpsertSchema,
+  UserSettingsResponse: userSettingsResponseSchema,
   EmergencyEventCreateRequest: emergencyEventCreateSchema,
-  EmergencyEventResponse: emergencyEventResponseSchema,
+  EmergencyEventCreateResponse: emergencyEventCreateResponseSchema,
+  EmergencyEvent: emergencyEventResponseSchema,
+  EmergencyHistoryQuery: emergencyHistoryQuerySchema,
+  EmergencyHistoryResponse: emergencyHistoryResponseSchema,
+  EmergencyActionResponse: emergencyActionResponseSchema,
+  EmergencyChannelUpdateRequest: emergencyChannelUpdateSchema,
   EmergencyResolveRequest: emergencyResolveSchema,
-  DeviceHealthHeartbeatRequest: deviceHealthHeartbeatSchema
+  DeviceHealthHeartbeatRequest: deviceHealthHeartbeatSchema,
+  WebPushSubscriptionRequest: webPushSubscriptionSchema,
+  WebPushSubscriptionDeleteRequest: webPushSubscriptionDeleteSchema,
+  WebPushPublicKeyResponse: webPushPublicKeySchema,
+  WebPushSubscriptionResponse: webPushSubscriptionResponseSchema,
+  NotificationEventCreateRequest: notificationEventCreateSchema,
+  NotificationEventCreateResponse: notificationEventCreateResponseSchema,
+  NotificationHistoryItem: notificationHistoryItemSchema,
+  NotificationHistoryQuery: notificationHistoryQuerySchema,
+  NotificationHistoryResponse: notificationHistoryResponseSchema,
+  NotificationAcknowledgeRequest: notificationAcknowledgeSchema,
+  NotificationAcknowledgementQuery: notificationAcknowledgementQuerySchema,
+  NotificationAcknowledgementResponse: notificationAcknowledgementResponseSchema,
+  NotificationAcknowledgedResponse: notificationAcknowledgedResponseSchema
 } as const;
 
 export const API_ENDPOINTS: readonly EndpointContract[] = [
@@ -526,7 +569,7 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
   {
     id: "emergency.create",
     tag: "Emergency",
-    summary: "Idempotently persist and dispatch SOS or escalation emergency event",
+    summary: "Idempotently persist an emergency event and its channel timeline",
     method: "POST",
     path: "/api/v1/emergency/events",
     requiresAuth: true,
@@ -534,12 +577,12 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: true,
     requestSchema: "EmergencyEventCreateRequest",
-    responseSchema: "EmergencyEventResponse"
+    responseSchema: "EmergencyEventCreateResponse"
   },
   {
     id: "emergency.list",
     tag: "Emergency",
-    summary: "List emergency events within retention policy",
+    summary: "List authorized emergency history within retention policy",
     method: "GET",
     path: "/api/v1/emergency/events",
     requiresAuth: true,
@@ -547,7 +590,20 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: false,
     paginated: true,
-    responseSchema: "EmergencyEventResponse"
+    querySchema: "EmergencyHistoryQuery",
+    responseSchema: "EmergencyHistoryResponse"
+  },
+  {
+    id: "emergency.get",
+    tag: "Emergency",
+    summary: "Retrieve one authorized emergency event and timeline",
+    method: "GET",
+    path: "/api/v1/emergency/events/:id",
+    requiresAuth: true,
+    requiresTrustedContactCheck: true,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "EmergencyActionResponse"
   },
   {
     id: "emergency.acknowledge",
@@ -559,12 +615,25 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     requiresTrustedContactCheck: true,
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: true,
-    responseSchema: "EmergencyEventResponse"
+    responseSchema: "EmergencyActionResponse"
+  },
+  {
+    id: "emergency.cancel",
+    tag: "Emergency",
+    summary: "Primary user cancels an active emergency and propagates the cancellation",
+    method: "POST",
+    path: "/api/v1/emergency/events/:id/cancel",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "EmergencyResolveRequest",
+    responseSchema: "EmergencyActionResponse"
   },
   {
     id: "emergency.resolve",
     tag: "Emergency",
-    summary: "Primary user cancels accidental SOS or resolves active emergency",
+    summary: "Primary user resolves an active emergency",
     method: "POST",
     path: "/api/v1/emergency/events/:id/resolve",
     requiresAuth: true,
@@ -572,7 +641,20 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: true,
     requestSchema: "EmergencyResolveRequest",
-    responseSchema: "EmergencyEventResponse"
+    responseSchema: "EmergencyActionResponse"
+  },
+  {
+    id: "emergency.channel.update",
+    tag: "Emergency",
+    summary: "Report an observed emergency delivery-channel state",
+    method: "PATCH",
+    path: "/api/v1/emergency/events/:id/channels",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "EmergencyChannelUpdateRequest",
+    responseSchema: "EmergencyActionResponse"
   },
 
   // Device Health
@@ -600,6 +682,99 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: false,
     responseSchema: "DeviceHealthHeartbeatRequest"
+  },
+
+  // Notifications and Web Push
+  {
+    id: "push.vapid.public_key",
+    tag: "Notifications",
+    summary: "Get the configured public Web Push VAPID key",
+    method: "GET",
+    path: "/api/v1/push/vapid-public-key",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "WebPushPublicKeyResponse"
+  },
+  {
+    id: "push.subscriptions.create",
+    tag: "Notifications",
+    summary: "Register the authenticated trusted-contact device for Web Push",
+    method: "POST",
+    path: "/api/v1/push/subscriptions",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    requestSchema: "WebPushSubscriptionRequest",
+    responseSchema: "WebPushSubscriptionResponse"
+  },
+  {
+    id: "push.subscriptions.delete",
+    tag: "Notifications",
+    summary: "Revoke one Web Push endpoint owned by the authenticated contact",
+    method: "DELETE",
+    path: "/api/v1/push/subscriptions",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    requestSchema: "WebPushSubscriptionDeleteRequest",
+    responseSchema: "WebPushSubscriptionResponse"
+  },
+  {
+    id: "notifications.create",
+    tag: "Notifications",
+    summary:
+      "Persist an idempotent journey notification and deliver through Web Push when available",
+    method: "POST",
+    path: "/api/v1/notification-events",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "NotificationEventCreateRequest",
+    responseSchema: "NotificationEventCreateResponse"
+  },
+  {
+    id: "notifications.list",
+    tag: "Notifications",
+    summary: "List authorized notification history for the primary user",
+    method: "GET",
+    path: "/api/v1/notification-events",
+    requiresAuth: true,
+    requiresTrustedContactCheck: true,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    querySchema: "NotificationHistoryQuery",
+    responseSchema: "NotificationHistoryResponse"
+  },
+  {
+    id: "notifications.acknowledgements.read",
+    tag: "Notifications",
+    summary: "Read contact acknowledgement state for native synchronization",
+    method: "GET",
+    path: "/api/v1/notification-events/acknowledgements",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    querySchema: "NotificationAcknowledgementQuery",
+    responseSchema: "NotificationAcknowledgementResponse"
+  },
+  {
+    id: "notifications.acknowledge",
+    tag: "Notifications",
+    summary: "Acknowledge contact reminders without changing primary-user safety state",
+    method: "POST",
+    path: "/api/v1/notification-events/acknowledge",
+    requiresAuth: true,
+    requiresTrustedContactCheck: true,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    requestSchema: "NotificationAcknowledgeRequest",
+    responseSchema: "NotificationAcknowledgedResponse"
   },
 
   // Audit
@@ -641,6 +816,43 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     idempotentByEventId: true,
     supportsIdempotencyKeyHeader: false,
     responseSchema: "HealthResponse"
+  },
+  {
+    id: "health.heartbeat_status",
+    tag: "DeviceHealth",
+    summary: "Evaluate overdue heartbeat status for actively sharing primary user",
+    method: "GET",
+    path: "/api/v1/health/heartbeat-status",
+    requiresAuth: true,
+    requiresTrustedContactCheck: true,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "HeartbeatStatusResponse"
+  },
+  {
+    id: "settings.get",
+    tag: "Settings",
+    summary: "Read versioned user settings",
+    method: "GET",
+    path: "/api/v1/settings",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "UserSettingsResponse"
+  },
+  {
+    id: "settings.upsert",
+    tag: "Settings",
+    summary: "Idempotently merge user settings using versioned LWW",
+    method: "PUT",
+    path: "/api/v1/settings",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "UserSettingsUpsertRequest",
+    responseSchema: "UserSettingsResponse"
   }
 ] as const;
 
@@ -680,6 +892,20 @@ export function buildOpenApiSpec(): Record<string, unknown> {
         required: true,
         schema: { type: "string", format: "uuid" }
       });
+    }
+
+    if (ep.querySchema) {
+      const querySchema = z.toJSONSchema(OPENAPI_SCHEMA_REGISTRY[ep.querySchema], {
+        target: "draft-2020-12"
+      }) as { properties?: Record<string, unknown>; required?: string[] };
+      for (const [name, schema] of Object.entries(querySchema.properties ?? {})) {
+        parameters.push({
+          name,
+          in: "query",
+          required: querySchema.required?.includes(name) ?? false,
+          schema
+        });
+      }
     }
 
     if (ep.supportsIdempotencyKeyHeader) {

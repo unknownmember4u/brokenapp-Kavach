@@ -1,5 +1,6 @@
 import type {
   DeviceHealthSnapshot,
+  HeartbeatStatusSnapshot,
   JourneySummary,
   PresenceSnapshot,
   TrustedContactSummary
@@ -10,6 +11,8 @@ import {
   formatLocationSummary,
   KavachDashboardClient,
   parsePairingInput,
+  type DashboardEmergencyEvent,
+  type DashboardNotification,
   type DashboardSession,
   type LatestLocationView
 } from "./apiClient.js";
@@ -20,6 +23,15 @@ const LazyMapPanel = lazy(() => import("./MapPanel.js"));
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
+}
+
+function decodeVapidKey(value: string): ArrayBuffer {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
 }
 
 export function App() {
@@ -37,7 +49,12 @@ export function App() {
 
   const [latestLocation, setLatestLocation] = useState<LatestLocationView | null>(null);
   const [latestJourney, setLatestJourney] = useState<JourneySummary | null>(null);
+  const [notificationHistory, setNotificationHistory] = useState<DashboardNotification[]>([]);
+  const [notificationActionMessage, setNotificationActionMessage] = useState<string | null>(null);
+  const [emergencyEvents, setEmergencyEvents] = useState<DashboardEmergencyEvent[]>([]);
+  const [emergencyActionMessage, setEmergencyActionMessage] = useState<string | null>(null);
   const [latestHealth, setLatestHealth] = useState<DeviceHealthSnapshot | null>(null);
+  const [heartbeatStatus, setHeartbeatStatus] = useState<HeartbeatStatusSnapshot | null>(null);
   const [presence, setPresence] = useState<PresenceSnapshot | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [streamActive, setStreamActive] = useState(false);
@@ -84,9 +101,27 @@ export function App() {
         } catch {
           setLatestJourney(null);
         }
+        try {
+          setNotificationHistory(await client.getNotificationHistory(active.primaryUserId));
+        } catch {
+          setNotificationHistory([]);
+        }
+        try {
+          setEmergencyEvents(await client.listEmergencies(active.primaryUserId));
+        } catch {
+          setEmergencyEvents([]);
+        }
+        try {
+          setHeartbeatStatus(await client.getHeartbeatStatus(active.primaryUserId));
+        } catch {
+          setHeartbeatStatus(null);
+        }
       } else {
         setLatestLocation(null);
         setLatestJourney(null);
+        setNotificationHistory([]);
+        setEmergencyEvents([]);
+        setHeartbeatStatus(null);
       }
     } catch (err) {
       if (err instanceof DashboardApiError && err.status === 401) {
@@ -169,6 +204,10 @@ export function App() {
                 setLocationError(null);
               } else if (eventName === "health.updated" && rawData) {
                 setLatestHealth(JSON.parse(rawData) as DeviceHealthSnapshot);
+                void client
+                  .getHeartbeatStatus(activeContact.primaryUserId)
+                  .then(setHeartbeatStatus)
+                  .catch(() => {});
               } else if (eventName === "presence.updated" && rawData) {
                 setPresence(JSON.parse(rawData) as PresenceSnapshot);
               } else if (eventName === "journey.updated" && rawData) {
@@ -176,11 +215,26 @@ export function App() {
                 if (parsed && typeof parsed.id === "string") {
                   setLatestJourney(parsed);
                 }
+              } else if (eventName === "notification.updated") {
+                void client
+                  .getNotificationHistory(activeContact.primaryUserId)
+                  .then(setNotificationHistory)
+                  .catch(() => {});
+                void client
+                  .getHeartbeatStatus(activeContact.primaryUserId)
+                  .then(setHeartbeatStatus)
+                  .catch(() => {});
+              } else if (eventName === "emergency.updated") {
+                void client
+                  .listEmergencies(activeContact.primaryUserId)
+                  .then(setEmergencyEvents)
+                  .catch(() => {});
               } else if (eventName === "revoked") {
                 setLatestLocation(null);
                 setLatestJourney(null);
                 setLatestHealth(null);
                 setPresence(null);
+                setEmergencyEvents([]);
                 setLocationError("Access revoked by primary user");
                 setStreamActive(false);
                 setStreamStatus("disconnected");
@@ -240,6 +294,97 @@ export function App() {
     }
   };
 
+  const handleEnableWebPush = async () => {
+    setNotificationActionMessage(null);
+    try {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        throw new Error("This browser does not support Web Push.");
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted")
+        throw new Error("Browser notification permission was not granted.");
+      const publicKey = await client.getWebPushPublicKey();
+      if (!publicKey) throw new Error("Web Push is not configured on the private backend.");
+      const registration = await navigator.serviceWorker.ready;
+      const existing = await registration.pushManager.getSubscription();
+      const subscription =
+        existing ??
+        (await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidKey(publicKey)
+        }));
+      const data = subscription.toJSON();
+      const p256dh = data.keys?.p256dh;
+      const auth = data.keys?.auth;
+      if (!subscription.endpoint || !p256dh || !auth)
+        throw new Error("Browser returned an incomplete Web Push subscription.");
+      await client.saveWebPushSubscription({
+        endpoint: subscription.endpoint,
+        keys: { p256dh, auth }
+      });
+      setNotificationActionMessage("Web Push is enabled for this trusted-contact device.");
+    } catch (error) {
+      setNotificationActionMessage(
+        error instanceof Error ? error.message : "Unable to enable Web Push."
+      );
+    }
+  };
+
+  const handleAcknowledgeContact = async () => {
+    if (!activeContact || !latestJourney) return;
+    try {
+      await client.acknowledgeContactReminders(activeContact.primaryUserId, latestJourney.id);
+      setNotificationActionMessage(
+        "Contact reminders acknowledged. This does not mark the primary user safe."
+      );
+      await refreshContactsAndLocation();
+    } catch (error) {
+      setNotificationActionMessage(
+        error instanceof Error ? error.message : "Acknowledgement failed."
+      );
+    }
+  };
+
+  const handleAcknowledgeEmergency = async (eventId: string) => {
+    setEmergencyActionMessage(null);
+    try {
+      const updated = await client.acknowledgeEmergency(eventId);
+      setEmergencyEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setEmergencyActionMessage(
+        "Emergency acknowledged. The primary user has been notified by the system."
+      );
+      if (activeContact) {
+        void client
+          .listEmergencies(activeContact.primaryUserId)
+          .then(setEmergencyEvents)
+          .catch(() => {});
+      }
+    } catch (error) {
+      setEmergencyActionMessage(
+        error instanceof Error ? error.message : "Emergency acknowledgement failed."
+      );
+    }
+  };
+
+  const handleResolveEmergency = async (eventId: string) => {
+    setEmergencyActionMessage(null);
+    try {
+      const updated = await client.resolveEmergency(eventId);
+      setEmergencyEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setEmergencyActionMessage("Emergency marked resolved.");
+      if (activeContact) {
+        void client
+          .listEmergencies(activeContact.primaryUserId)
+          .then(setEmergencyEvents)
+          .catch(() => {});
+      }
+    } catch (error) {
+      setEmergencyActionMessage(
+        error instanceof Error ? error.message : "Emergency resolve failed."
+      );
+    }
+  };
+
   const handleLogout = async () => {
     streamAbortRef.current?.abort();
     setStreamActive(false);
@@ -250,6 +395,8 @@ export function App() {
     setLatestJourney(null);
     setLatestHealth(null);
     setPresence(null);
+    setEmergencyEvents([]);
+    setEmergencyActionMessage(null);
   };
 
   const locSummary = latestLocation ? formatLocationSummary(latestLocation) : null;
@@ -260,6 +407,29 @@ export function App() {
   );
   const activeContact = contacts.find((c) => c.status === "active") ?? null;
   const pendingContact = contacts.find((c) => c.status === "pending") ?? null;
+  const sortedEmergencies = [...emergencyEvents].sort(
+    (a, b) => Date.parse(b.activatedAt) - Date.parse(a.activatedAt)
+  );
+  const urgentEmergency =
+    sortedEmergencies.find(
+      (event) => event.status === "active" || event.status === "acknowledged"
+    ) ?? null;
+  const emergencyCoords = urgentEmergency
+    ? {
+        lat:
+          typeof urgentEmergency.payload["latitude"] === "number"
+            ? urgentEmergency.payload["latitude"]
+            : null,
+        lon:
+          typeof urgentEmergency.payload["longitude"] === "number"
+            ? urgentEmergency.payload["longitude"]
+            : null,
+        accuracy:
+          typeof urgentEmergency.payload["accuracyMeters"] === "number"
+            ? urgentEmergency.payload["accuracyMeters"]
+            : null
+      }
+    : null;
 
   return (
     <main
@@ -389,6 +559,253 @@ export function App() {
             </button>
           </section>
 
+          {urgentEmergency ? (
+            <section
+              aria-label="Active emergency"
+              style={{
+                marginTop: "1rem",
+                padding: "1rem",
+                borderRadius: 8,
+                border: "2px solid #dc2626",
+                background: "#fef2f2",
+                color: "#7f1d1d"
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: "1rem",
+                  flexWrap: "wrap"
+                }}
+              >
+                <div>
+                  <p style={{ margin: 0, fontWeight: 800, fontSize: "1rem" }}>
+                    {urgentEmergency.testMode ? "TEST SOS (Not a real emergency)" : "EMERGENCY SOS"}
+                  </p>
+                  <p style={{ margin: "0.25rem 0 0", fontSize: "0.9rem" }}>
+                    Status:{" "}
+                    <strong style={{ textTransform: "uppercase" }}>{urgentEmergency.status}</strong>{" "}
+                    · Activated: {new Date(urgentEmergency.activatedAt).toLocaleString()}
+                  </p>
+                  <p style={{ margin: "0.25rem 0 0", fontSize: "0.85rem" }}>
+                    Event: {urgentEmergency.eventType.replace(/_/g, " ")} · ID: {urgentEmergency.id}
+                  </p>
+                </div>
+                <div style={{ fontSize: "0.8rem", color: "#991b1b", maxWidth: 320 }}>
+                  <strong>Important:</strong> 112 escalation is handled by the primary device when
+                  configured. This dashboard is for awareness and manual coordination only.
+                </div>
+              </div>
+
+              <div
+                style={{
+                  marginTop: "0.75rem",
+                  display: "grid",
+                  gap: "0.35rem",
+                  fontSize: "0.9rem"
+                }}
+              >
+                <div>
+                  <strong>Location:</strong>{" "}
+                  {emergencyCoords?.lat != null && emergencyCoords?.lon != null
+                    ? `${emergencyCoords.lat.toFixed(6)}, ${emergencyCoords.lon.toFixed(6)}`
+                    : "Coordinates unavailable"}
+                  {emergencyCoords?.accuracy != null
+                    ? ` (±${Math.round(emergencyCoords.accuracy)}m)`
+                    : ""}
+                </div>
+                <div>
+                  <strong>Location age/freshness:</strong>{" "}
+                  {(() => {
+                    const recordedAt =
+                      typeof urgentEmergency.payload["recordedAt"] === "string"
+                        ? urgentEmergency.payload["recordedAt"]
+                        : null;
+                    if (!recordedAt) return "Unknown (no recordedAt in payload)";
+                    const ageSeconds = Math.max(
+                      0,
+                      Math.round((Date.now() - Date.parse(recordedAt)) / 1000)
+                    );
+                    const f = describeLocationFreshness(
+                      ageSeconds,
+                      emergencyCoords?.accuracy ?? null,
+                      false
+                    );
+                    return `${f.badgeText}${f.warningText ? ` — ${f.warningText}` : ""}`;
+                  })()}
+                </div>
+                <div>
+                  <strong>Battery / Network:</strong>{" "}
+                  {typeof urgentEmergency.payload["batteryLevel"] === "number"
+                    ? `${urgentEmergency.payload["batteryLevel"]}%`
+                    : latestHealth?.batteryLevel != null
+                      ? `${latestHealth.batteryLevel}%`
+                      : "Unknown"}
+                  {" · "}
+                  {typeof urgentEmergency.payload["networkStatus"] === "string"
+                    ? urgentEmergency.payload["networkStatus"]
+                    : (latestHealth?.networkStatus ?? "Unknown")}
+                </div>
+                {emergencyCoords?.lat != null && emergencyCoords?.lon != null ? (
+                  <div>
+                    <a
+                      href={`https://www.openstreetmap.org/?mlat=${emergencyCoords.lat}&mlon=${emergencyCoords.lon}#map=17/${emergencyCoords.lat}/${emergencyCoords.lon}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: "#991b1b", fontWeight: 600 }}
+                    >
+                      Open location in OpenStreetMap
+                    </a>
+                  </div>
+                ) : null}
+              </div>
+
+              <div
+                style={{
+                  marginTop: "0.75rem",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                  alignItems: "center"
+                }}
+              >
+                {urgentEmergency.status === "active" ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleAcknowledgeEmergency(urgentEmergency.id)}
+                    style={{
+                      padding: "0.5rem 0.8rem",
+                      borderRadius: 6,
+                      border: "1px solid #991b1b",
+                      background: "#991b1b",
+                      color: "#fff",
+                      cursor: "pointer"
+                    }}
+                  >
+                    Acknowledge emergency
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleResolveEmergency(urgentEmergency.id)}
+                  style={{
+                    padding: "0.5rem 0.8rem",
+                    borderRadius: 6,
+                    border: "1px solid #166534",
+                    background: "#f0fdf4",
+                    color: "#166534",
+                    cursor: "pointer"
+                  }}
+                >
+                  Mark resolved
+                </button>
+                <a
+                  href="tel:"
+                  style={{
+                    padding: "0.5rem 0.8rem",
+                    borderRadius: 6,
+                    border: "1px solid #7f1d1d",
+                    background: "#fff",
+                    color: "#7f1d1d",
+                    textDecoration: "none"
+                  }}
+                >
+                  Call primary (manual)
+                </a>
+                <a
+                  href="tel:"
+                  style={{
+                    padding: "0.5rem 0.8rem",
+                    borderRadius: 6,
+                    border: "1px solid #7f1d1d",
+                    background: "#fff",
+                    color: "#7f1d1d",
+                    textDecoration: "none"
+                  }}
+                >
+                  Call trusted contact (manual)
+                </a>
+              </div>
+              <p style={{ margin: "0.5rem 0 0", fontSize: "0.78rem", color: "#7f1d1d" }}>
+                Calls are manual only. No auto-dial. Use your phone/dialer after confirming the
+                number.
+              </p>
+
+              <div style={{ marginTop: "0.75rem" }}>
+                <strong style={{ fontSize: "0.9rem" }}>Event & channel timeline</strong>
+                <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.1rem", fontSize: "0.8rem" }}>
+                  {urgentEmergency.timeline.length > 0 ? (
+                    urgentEmergency.timeline
+                      .slice()
+                      .reverse()
+                      .slice(0, 12)
+                      .map((entry) => (
+                        <li key={entry.id}>
+                          {new Date(entry.createdAt).toLocaleString()} — {entry.type}
+                          {entry.status ? ` (${entry.status})` : ""}
+                          {entry.actorUserId ? ` · actor ${entry.actorUserId.slice(0, 8)}` : ""}
+                        </li>
+                      ))
+                  ) : (
+                    <li>No timeline entries yet.</li>
+                  )}
+                </ul>
+                {urgentEmergency.channels.length > 0 ? (
+                  <div style={{ marginTop: "0.5rem", fontSize: "0.8rem" }}>
+                    <strong>Channels:</strong>
+                    <ul style={{ margin: "0.25rem 0 0", paddingLeft: "1.1rem" }}>
+                      {urgentEmergency.channels.map((ch) => (
+                        <li key={ch.id}>
+                          {ch.channel} → {ch.recipient} · {ch.status} · attempts {ch.attempts}
+                          {ch.failureReason ? ` · ${ch.failureReason}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+              {emergencyActionMessage ? (
+                <p role="status" style={{ margin: "0.6rem 0 0", fontSize: "0.85rem" }}>
+                  {emergencyActionMessage}
+                </p>
+              ) : null}
+            </section>
+          ) : sortedEmergencies[0] &&
+            (sortedEmergencies[0].status === "cancelled" ||
+              sortedEmergencies[0].status === "resolved") ? (
+            <section
+              aria-label="Latest emergency status"
+              style={{
+                marginTop: "1rem",
+                padding: "1rem",
+                borderRadius: 8,
+                border: "1px solid #86efac",
+                background: "#f0fdf4",
+                color: "#166534"
+              }}
+            >
+              <p style={{ margin: 0, fontWeight: 700 }}>
+                {sortedEmergencies[0].testMode ? "TEST SOS " : "Emergency "}{" "}
+                {sortedEmergencies[0].status}
+              </p>
+              <p style={{ margin: "0.25rem 0 0", fontSize: "0.85rem" }}>
+                Activated: {new Date(sortedEmergencies[0].activatedAt).toLocaleString()}
+                {sortedEmergencies[0].cancelledAt
+                  ? ` · Cancelled: ${new Date(sortedEmergencies[0].cancelledAt).toLocaleString()}`
+                  : ""}
+                {sortedEmergencies[0].resolvedAt
+                  ? ` · Resolved: ${new Date(sortedEmergencies[0].resolvedAt).toLocaleString()}`
+                  : ""}
+              </p>
+              {emergencyActionMessage ? (
+                <p role="status" style={{ margin: "0.5rem 0 0", fontSize: "0.85rem" }}>
+                  {emergencyActionMessage}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
           <section
             style={{ marginTop: "1rem", padding: "1rem", background: "#f8fafc", borderRadius: 8 }}
           >
@@ -514,6 +931,22 @@ export function App() {
                 {freshness.warningText}
               </p>
             ) : null}
+            {heartbeatStatus?.overdue ? (
+              <p
+                role="alert"
+                style={{
+                  margin: "0.35rem 0",
+                  padding: "0.55rem 0.75rem",
+                  borderRadius: 6,
+                  border: "1px solid #d97706",
+                  background: "#fffbeb",
+                  color: "#92400e",
+                  fontSize: "0.85rem"
+                }}
+              >
+                <strong>Missing Heartbeat:</strong> {heartbeatStatus.statusNote}
+              </p>
+            ) : null}
 
             {latestLocation && locSummary ? (
               <dl
@@ -548,6 +981,98 @@ export function App() {
                 {locationError ?? "No authorized live location available."}
               </p>
             )}
+          </section>
+
+          <section
+            style={{ marginTop: "1rem", padding: "1rem", background: "#f8fafc", borderRadius: 8 }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+                alignItems: "baseline",
+                flexWrap: "wrap"
+              }}
+            >
+              <h2 style={{ margin: 0, fontSize: "1.125rem" }}>Emergency history</h2>
+              <span style={{ fontSize: "0.78rem", color: "#475569" }}>
+                Retained at least 90 days after sync
+              </span>
+            </div>
+            {sortedEmergencies.length > 0 ? (
+              <div style={{ marginTop: "0.75rem", display: "grid", gap: "0.5rem" }}>
+                {sortedEmergencies.map((event) => {
+                  const terminal = event.status === "cancelled" || event.status === "resolved";
+                  return (
+                    <article
+                      key={event.id}
+                      style={{
+                        padding: "0.75rem",
+                        borderRadius: 6,
+                        border: terminal ? "1px solid #cbd5e1" : "1px solid #fecaca",
+                        background: terminal ? "#ffffff" : "#fff7f7"
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: "0.5rem",
+                          flexWrap: "wrap"
+                        }}
+                      >
+                        <strong style={{ color: terminal ? "#0f172a" : "#991b1b" }}>
+                          {event.testMode ? "TEST SOS" : "SOS"} ·{" "}
+                          {event.eventType.replace(/_/g, " ")}
+                        </strong>
+                        <span
+                          style={{
+                            fontSize: "0.8rem",
+                            textTransform: "uppercase",
+                            fontWeight: 700,
+                            color: terminal ? "#475569" : "#b91c1c"
+                          }}
+                        >
+                          {event.status}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: "0.25rem", fontSize: "0.8rem", color: "#334155" }}>
+                        Activated: {new Date(event.activatedAt).toLocaleString()}
+                        {event.cancelledAt
+                          ? ` · Cancelled: ${new Date(event.cancelledAt).toLocaleString()}`
+                          : ""}
+                        {event.resolvedAt
+                          ? ` · Resolved: ${new Date(event.resolvedAt).toLocaleString()}`
+                          : ""}
+                      </div>
+                      <div style={{ marginTop: "0.2rem", fontSize: "0.8rem", color: "#475569" }}>
+                        Accuracy:{" "}
+                        {typeof event.payload["accuracyMeters"] === "number"
+                          ? `±${Math.round(event.payload["accuracyMeters"])}m`
+                          : "unknown"}{" "}
+                        · Test: {event.testMode ? "yes" : "no"}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <p style={{ margin: "0.6rem 0 0", fontSize: "0.875rem", color: "#64748b" }}>
+                No emergency events recorded for this contact.
+              </p>
+            )}
+            {emergencyActionMessage &&
+            !urgentEmergency &&
+            !(
+              sortedEmergencies[0] &&
+              (sortedEmergencies[0].status === "cancelled" ||
+                sortedEmergencies[0].status === "resolved")
+            ) ? (
+              <p role="status" style={{ margin: "0.6rem 0 0", fontSize: "0.85rem" }}>
+                {emergencyActionMessage}
+              </p>
+            ) : null}
           </section>
 
           <section
@@ -591,12 +1116,71 @@ export function App() {
               )}
             </div>
             <div style={{ padding: "0.9rem", background: "#f8fafc", borderRadius: 8 }}>
-              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>
-                Emergency Status (Phase 7)
-              </h3>
-              <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
-                No active SOS or delay escalation events.
+              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>Notification History</h3>
+              <div
+                style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.5rem" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleEnableWebPush()}
+                  style={{ padding: "0.4rem 0.65rem" }}
+                >
+                  Enable Web Push on this device
+                </button>
+                {latestJourney ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleAcknowledgeContact()}
+                    style={{ padding: "0.4rem 0.65rem" }}
+                  >
+                    Acknowledge contact reminders
+                  </button>
+                ) : null}
+              </div>
+              <p style={{ margin: "0 0 0.5rem", fontSize: "0.78rem", color: "#475569" }}>
+                Contact acknowledgement suppresses future contact reminders; it does not mark the
+                primary user safe.
               </p>
+              {notificationActionMessage ? (
+                <p role="status" style={{ margin: "0 0 0.5rem", fontSize: "0.8rem" }}>
+                  {notificationActionMessage}
+                </p>
+              ) : null}
+              {notificationHistory.length > 0 ? (
+                notificationHistory.slice(0, 8).map((item) => {
+                  const title =
+                    typeof item.payload["title"] === "string"
+                      ? item.payload["title"]
+                      : item.eventType;
+                  const body =
+                    typeof item.payload["body"] === "string"
+                      ? item.payload["body"]
+                      : "Context is available in the event record.";
+                  return (
+                    <article
+                      key={item.eventKey}
+                      style={{
+                        borderTop: "1px solid #cbd5e1",
+                        padding: "0.45rem 0",
+                        fontSize: "0.8rem"
+                      }}
+                    >
+                      <strong>{title}</strong> · {item.status} ·{" "}
+                      {new Date(item.createdAt).toLocaleString()}
+                      <p style={{ margin: "0.2rem 0", color: "#475569" }}>{body}</p>
+                      {item.failureReason ? (
+                        <span style={{ color: "#b91c1c" }}>
+                          Delivery note: {item.failureReason}
+                        </span>
+                      ) : null}
+                    </article>
+                  );
+                })
+              ) : (
+                <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
+                  No notification events recorded.
+                </p>
+              )}
             </div>
           </section>
 

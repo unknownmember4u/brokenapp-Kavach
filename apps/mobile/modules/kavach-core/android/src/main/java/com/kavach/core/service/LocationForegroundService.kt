@@ -2,21 +2,26 @@ package com.kavach.core.service
 
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import com.kavach.core.db.DatabaseStorageFullException
 import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.db.OutboxItemEntity
 import com.kavach.core.db.RecoveryEventEntity
 import com.kavach.core.db.UuidV7Generator
+import org.json.JSONObject
 import com.kavach.core.sync.SyncWorker
 import com.kavach.core.location.FusedLocationSource
 import com.kavach.core.location.PlatformLocationSource
@@ -38,14 +43,38 @@ class LocationForegroundService : Service() {
   private val heartbeatHandler = Handler(Looper.getMainLooper())
   private var significantMotionFlag = false
   private var isForegroundStarted = false
+  private var connectivityManager: ConnectivityManager? = null
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   private val heartbeatRunnable = object : Runnable {
     override fun run() {
       if (!runtime.isServiceRunning()) return
       val nowElapsed = SystemClock.elapsedRealtime()
       runtime.dao.updateServiceHeartbeat(nowElapsed)
-      runtime.dao.runRetentionCleanup(System.currentTimeMillis())
-      val health = runtime.healthCollector.collectAndPersist(serviceRunning = true)
+      val nowWall = System.currentTimeMillis()
+      try {
+        runtime.dao.runRetentionCleanup(nowWall)
+      } catch (_: DatabaseStorageFullException) {
+        runtime.dao.pruneNonEmergencyForLowStorage(nowWall)
+      }
+      runtime.escalationManager.reconcile(nowElapsed, nowWall)
+      val health = try {
+        runtime.healthCollector.collectAndPersist(serviceRunning = true)
+      } catch (_: DatabaseStorageFullException) {
+        runtime.dao.pruneNonEmergencyForLowStorage(nowWall)
+        runtime.healthCollector.collect(serviceRunning = true)
+      }
+      runtime.dao.recordMetricSample("device.battery_pct", health.batteryLevel.toDouble(), nowWall)
+      runtime.tokenStore.getSession()?.let { session ->
+        enqueueHealthHeartbeatOutbox(session.deviceId, health, nowElapsed, nowWall)
+      }
+      val activeJourney = runtime.dao.getActiveJourney()
+      if (activeJourney != null && health.batteryLevel <= 5 && !health.isCharging) {
+        runtime.escalationManager.recordOperationalEvent(activeJourney.id, "battery_critical", nowElapsed, nowWall)
+      }
+      val activeEmergency = runtime.dao.getActiveEmergency()
+      val sosActive = activeEmergency?.event?.status == "active" || activeEmergency?.event?.status == "acknowledged"
+      val sosWindowExpired = activeEmergency?.event?.let { nowWall - it.activatedWallMs > com.kavach.core.notification.SosManager.BOUNDED_LOCATION_WINDOW_MS } ?: true
       val decision = runtime.scheduler.evaluate(
         SchedulerInput(
           speedMps = runtime.lastProcessedLocation?.rawFix?.speedMps,
@@ -56,7 +85,7 @@ class LocationForegroundService : Service() {
           ),
           batteryPercent = health.batteryLevel,
           isCharging = health.isCharging,
-          isSosActive = false,
+          isSosActive = sosActive && !sosWindowExpired,
           significantMotionDetected = significantMotionFlag,
           elapsedRealtimeMs = nowElapsed
         )
@@ -79,6 +108,8 @@ class LocationForegroundService : Service() {
       fallbackSource = PlatformLocationSource(this)
     )
     sigMotion = SignificantMotionMonitor(this)
+    connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    registerNetworkRecoveryCallback()
     ensureNotificationChannel()
   }
 
@@ -156,6 +187,10 @@ class LocationForegroundService : Service() {
 
   override fun onDestroy() {
     heartbeatHandler.removeCallbacks(heartbeatRunnable)
+    networkCallback?.let { callback ->
+      try { connectivityManager?.unregisterNetworkCallback(callback) } catch (_: Throwable) {}
+    }
+    networkCallback = null
     sigMotion.stop()
     engine.stop()
     runtime.setServiceRunning(false)
@@ -165,6 +200,27 @@ class LocationForegroundService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  private fun registerNetworkRecoveryCallback() {
+    val manager = connectivityManager ?: return
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        SyncWorker.enqueueImmediateSync(applicationContext)
+      }
+
+      override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+          SyncWorker.enqueueImmediateSync(applicationContext)
+        }
+      }
+    }
+    try {
+      manager.registerDefaultNetworkCallback(callback)
+      networkCallback = callback
+    } catch (_: Throwable) {
+      // WorkManager's CONNECTED constraint and periodic work remain the recovery fallback.
+    }
+  }
+
   private fun startLocationUpdates() {
     val config = runtime.scheduler.configForMode(runtime.scheduler.currentMode)
     engine.start(
@@ -172,6 +228,12 @@ class LocationForegroundService : Service() {
       onFix = { rawFix -> handleRawFix(rawFix) },
       onError = { error ->
         updateNotification("Location degraded: ${error.code}")
+        val journeyId = runtime.dao.getActiveJourney()?.id
+        if (journeyId != null) {
+          runtime.escalationManager.recordOperationalEvent(
+            journeyId, "location_unavailable", SystemClock.elapsedRealtime(), System.currentTimeMillis()
+          )
+        }
         runtime.emitIfAllowed(force = true)
       }
     )
@@ -188,27 +250,37 @@ class LocationForegroundService : Service() {
 
     if (processed.shouldPersist) {
       val seq = runtime.dao.nextClientSeq()
-      runtime.dao.insertLocationRecord(
-        LocationRecordEntity(
-          id = UuidV7Generator.generate(processed.rawFix.wallClockMs),
-          clientSeq = seq,
-          latitude = processed.rawFix.latitude,
-          longitude = processed.rawFix.longitude,
-          accuracy = processed.rawFix.accuracyMeters.toDouble(),
-          altitude = processed.rawFix.altitudeMeters,
-          speed = processed.rawFix.speedMps?.toDouble(),
-          bearing = processed.rawFix.bearingDegrees?.toDouble(),
-          provider = processed.rawFix.provider,
-          isMock = processed.rawFix.isMock,
-          qualityState = processed.qualityState.name,
-          batteryLevel = health.batteryLevel,
-          networkStatus = health.connectivityState,
-          elapsedRealtimeMs = processed.rawFix.elapsedRealtimeMs,
-          wallClockMs = processed.rawFix.wallClockMs,
-          synced = false,
-          pinnedByEmergency = false
-        )
+      val entity = LocationRecordEntity(
+        id = UuidV7Generator.generate(processed.rawFix.wallClockMs),
+        clientSeq = seq,
+        latitude = processed.rawFix.latitude,
+        longitude = processed.rawFix.longitude,
+        accuracy = processed.rawFix.accuracyMeters.toDouble(),
+        altitude = processed.rawFix.altitudeMeters,
+        speed = processed.rawFix.speedMps?.toDouble(),
+        bearing = processed.rawFix.bearingDegrees?.toDouble(),
+        provider = processed.rawFix.provider,
+        isMock = processed.rawFix.isMock,
+        qualityState = processed.qualityState.name,
+        batteryLevel = health.batteryLevel,
+        networkStatus = health.connectivityState,
+        elapsedRealtimeMs = processed.rawFix.elapsedRealtimeMs,
+        wallClockMs = processed.rawFix.wallClockMs,
+        synced = false,
+        pinnedByEmergency = false
       )
+      try {
+        runtime.dao.insertLocationRecord(entity)
+      } catch (_: DatabaseStorageFullException) {
+        runtime.dao.pruneNonEmergencyForLowStorage(processed.rawFix.wallClockMs)
+        runCatching { runtime.dao.insertLocationRecord(entity) }
+      }
+      runtime.dao.incrementMetricCounter("location.accepted", 1L, processed.rawFix.wallClockMs)
+      runtime.dao.recordMetricSample("location.accuracy_m", processed.rawFix.accuracyMeters.toDouble(), processed.rawFix.wallClockMs)
+      val freshnessMs = (System.currentTimeMillis() - processed.rawFix.wallClockMs).coerceAtLeast(0L)
+      runtime.dao.recordMetricSample("location.freshness_ms", freshnessMs.toDouble(), processed.rawFix.wallClockMs)
+    } else {
+      runtime.dao.incrementMetricCounter("location.rejected", 1L, rawFix.wallClockMs)
     }
 
     val previousJourneyState = runtime.dao.getActiveJourney()?.state
@@ -218,14 +290,16 @@ class LocationForegroundService : Service() {
       nowElapsedMs = nowElapsed,
       nowWallMs = rawFix.wallClockMs
     )
+    runtime.escalationManager.reconcile(nowElapsed, rawFix.wallClockMs)
     if (updatedJourney != null &&
       updatedJourney.state != previousJourneyState &&
       com.kavach.core.journey.JourneyState.fromWireName(updatedJourney.state).isTerminal
     ) {
       runtime.geofenceHelper.clearDestinationHint(updatedJourney.id)
+      runtime.escalationManager.onJourneyTerminated(updatedJourney.id)
     }
 
-    if (processed.persistRecord || (updatedJourney != null && updatedJourney.state != previousJourneyState)) {
+    if (processed.shouldPersist || (updatedJourney != null && updatedJourney.state != previousJourneyState)) {
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(applicationContext)
       }
@@ -261,7 +335,56 @@ class LocationForegroundService : Service() {
     stopSelf()
   }
 
+  private fun enqueueHealthHeartbeatOutbox(
+    deviceId: String,
+    health: com.kavach.core.health.DeviceHealthState,
+    nowElapsedMs: Long,
+    nowWallMs: Long
+  ) {
+    val body = JSONObject().apply {
+      put("id", UuidV7Generator.generate(nowWallMs))
+      put("deviceId", deviceId)
+      put("batteryLevel", health.batteryLevel.coerceIn(0, 100))
+      put("chargingStatus", health.isCharging)
+      put("gpsStatus", health.gpsState)
+      put("networkStatus", health.connectivityState)
+      put(
+        "permissionStatus",
+        JSONObject().apply {
+          put("fineLocation", health.fineLocationGranted)
+          put("backgroundLocation", health.backgroundLocationGranted)
+          put("notifications", health.notificationsGranted)
+          put("sms", health.smsGranted)
+        }
+      )
+      put("recordedAt", java.time.Instant.ofEpochMilli(nowWallMs).toString())
+    }
+    val envelope = JSONObject().apply {
+      put("method", "POST")
+      put("path", "/api/v1/health/heartbeat")
+      put("body", body)
+    }.toString()
+    runCatching {
+      runtime.dao.enqueueOutboxItem(
+        OutboxItemEntity(
+          id = UuidV7Generator.generate(nowWallMs),
+          type = "health.heartbeat",
+          priority = 400,
+          payload = envelope,
+          status = "pending",
+          retryCount = 0,
+          nextAttemptAtElapsedMs = nowElapsedMs,
+          createdAtWallMs = nowWallMs,
+          expiresAtWallMs = nowWallMs + 30L * 60L * 1000L
+        )
+      )
+      SyncWorker.enqueueImmediateSync(applicationContext)
+    }
+  }
+
   private fun recordRecovery(source: String, outcome: String, detail: String) {
+    val nowWall = System.currentTimeMillis()
+    runtime.dao.incrementMetricCounter("service.recovery_attempts", 1L, nowWall)
     runtime.dao.insertRecoveryEvent(
       RecoveryEventEntity(
         id = UUID.randomUUID().toString(),
@@ -271,22 +394,13 @@ class LocationForegroundService : Service() {
         outcome = outcome,
         detail = detail,
         elapsedRealtimeMs = SystemClock.elapsedRealtime(),
-        wallClockMs = System.currentTimeMillis()
+        wallClockMs = nowWall
       )
     )
   }
 
   private fun ensureNotificationChannel() {
-    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    val channel = NotificationChannel(
-      CHANNEL_ID,
-      "KAVACH Location Sharing",
-      NotificationManager.IMPORTANCE_LOW
-    ).apply {
-      description = "Persistent indicator while location sharing is active"
-      setShowBadge(false)
-    }
-    nm.createNotificationChannel(channel)
+    runtime.safetyNotifications.ensureChannels()
   }
 
   private fun updateNotification(statusText: String) {

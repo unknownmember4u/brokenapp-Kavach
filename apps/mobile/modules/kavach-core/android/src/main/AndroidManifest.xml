@@ -7,6 +7,21 @@
       android:foregroundServiceType="location" />
 
     <receiver
+      android:name="com.kavach.core.notification.EscalationAlarmReceiver"
+      android:enabled="true"
+      android:exported="false" />
+
+    <receiver
+      android:name="com.kavach.core.notification.EscalationActionReceiver"
+      android:enabled="true"
+      android:exported="false" />
+
+    <receiver
+      android:name="com.kavach.core.notification.SmsSendStatusReceiver"
+      android:enabled="true"
+      android:exported="false" />
+
+    <receiver
       android:name="com.kavach.core.recovery.BootAndUpdateReceiver"
       android:enabled="true"
       android:exported="true">
@@ -15,6 +30,7 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
         <action android:name="android.intent.action.TIME_SET" />
         <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
       </intent-filter>
     </receiver>
   </application>

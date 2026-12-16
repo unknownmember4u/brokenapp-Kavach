@@ -12,7 +12,7 @@ data class SchemaMigration(
 )
 
 object KavachSchemaMigrations {
-  const val CURRENT_VERSION: Int = 4
+  const val CURRENT_VERSION: Int = 7
 
   val migrations: List<SchemaMigration> = listOf(
     SchemaMigration(
@@ -351,6 +351,73 @@ object KavachSchemaMigrations {
         """
         ALTER TABLE journeys ADD COLUMN eta_calculated_wall_ms INTEGER
         """.trimIndent()
+      )
+    ),
+    SchemaMigration(
+      version = 5,
+      name = "0005_phase6_notifications_sms_escalation",
+      statements = listOf(
+        "ALTER TABLE escalation_state ADD COLUMN eta_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE escalation_state ADD COLUMN deadline_wall_ms INTEGER",
+        "ALTER TABLE escalation_state ADD COLUMN contact_acknowledged INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE escalation_state ADD COLUMN response_key TEXT",
+        "ALTER TABLE escalation_state ADD COLUMN response TEXT",
+        "ALTER TABLE escalation_state ADD COLUMN updated_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE escalation_state ADD COLUMN first_after_eta_ms INTEGER NOT NULL DEFAULT 180000",
+        "ALTER TABLE escalation_state ADD COLUMN reminder_after_ms INTEGER NOT NULL DEFAULT 300000",
+        "ALTER TABLE escalation_state ADD COLUMN final_after_ms INTEGER NOT NULL DEFAULT 300000",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_escalation_state_journey ON escalation_state(journey_id)",
+        "ALTER TABLE sms_queue ADD COLUMN dedupe_key TEXT",
+        "ALTER TABLE sms_queue ADD COLUMN message_type TEXT NOT NULL DEFAULT 'custom'",
+        "ALTER TABLE sms_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sms_queue ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3",
+        "ALTER TABLE sms_queue ADD COLUMN next_attempt_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sms_queue ADD COLUMN created_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sms_queue ADD COLUMN segment_count INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE sms_queue ADD COLUMN failure_reason TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_sms_queue_dedupe ON sms_queue(dedupe_key) WHERE dedupe_key IS NOT NULL",
+        "CREATE TABLE IF NOT EXISTS sms_segments (message_id TEXT NOT NULL, segment_index INTEGER NOT NULL, sent_status TEXT NOT NULL DEFAULT 'queued', delivery_status TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY(message_id, segment_index))",
+        "CREATE TABLE IF NOT EXISTS notification_history (id TEXT PRIMARY KEY, event_key TEXT NOT NULL UNIQUE, journey_id TEXT, event_type TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, context_json TEXT NOT NULL, created_wall_ms INTEGER NOT NULL, updated_wall_ms INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_notification_history_time ON notification_history(created_wall_ms DESC)",
+        "CREATE TABLE IF NOT EXISTS escalation_responses (id TEXT PRIMARY KEY, journey_id TEXT NOT NULL, response_key TEXT NOT NULL UNIQUE, response TEXT NOT NULL, created_wall_ms INTEGER NOT NULL, payload_json TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_escalation_responses_journey ON escalation_responses(journey_id, created_wall_ms DESC)"
+      )
+    ),
+    SchemaMigration(
+      version = 6,
+      name = "0006_phase8_unified_sync_reliability",
+      statements = listOf(
+        "ALTER TABLE outbox ADD COLUMN next_attempt_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE outbox ADD COLUMN queue_class TEXT NOT NULL DEFAULT 'other'",
+        "ALTER TABLE outbox ADD COLUMN compaction_key TEXT",
+        "ALTER TABLE outbox ADD COLUMN last_error TEXT",
+        "UPDATE outbox SET next_attempt_wall_ms = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE next_attempt_wall_ms = 0",
+        "UPDATE outbox SET queue_class = CASE WHEN type LIKE 'emergency.%' THEN 'emergency' WHEN type LIKE 'escalation.%' OR type LIKE 'alert.%' OR type = 'notification.event' THEN 'alert' WHEN type LIKE 'journey.%' THEN 'journey' WHEN type LIKE 'health.%' THEN 'device_health' ELSE 'other' END",
+        "CREATE INDEX IF NOT EXISTS idx_outbox_priority_ready ON outbox(status, queue_class, priority DESC, next_attempt_wall_ms, created_at)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_compaction_key ON outbox(compaction_key) WHERE compaction_key IS NOT NULL AND status = 'pending'",
+        "CREATE TABLE IF NOT EXISTS local_metric_counters (metric TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0, updated_wall_ms INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS local_metric_samples (id TEXT PRIMARY KEY, metric TEXT NOT NULL, value REAL NOT NULL, recorded_wall_ms INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_local_metric_samples_time ON local_metric_samples(metric, recorded_wall_ms DESC)",
+        "CREATE TABLE IF NOT EXISTS data_integrity_events (id TEXT PRIMARY KEY, event_type TEXT NOT NULL, detail TEXT NOT NULL, recorded_wall_ms INTEGER NOT NULL)"
+      )
+    ),
+    SchemaMigration(
+      version = 7,
+      name = "0007_phase7_emergency_sos_lifecycle",
+      statements = listOf(
+        "ALTER TABLE emergency_events ADD COLUMN test_mode INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE emergency_events ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE emergency_events ADD COLUMN cancel_deadline_wall_ms INTEGER",
+        "ALTER TABLE emergency_events ADD COLUMN acknowledged_wall_ms INTEGER",
+        "ALTER TABLE emergency_events ADD COLUMN cancelled_wall_ms INTEGER",
+        "ALTER TABLE emergency_events ADD COLUMN updated_wall_ms INTEGER NOT NULL DEFAULT 0",
+        "CREATE INDEX IF NOT EXISTS idx_emergency_active ON emergency_events(status, activated_wall_ms DESC)",
+        "CREATE TABLE IF NOT EXISTS emergency_event_channels (emergency_event_id TEXT NOT NULL, channel TEXT NOT NULL, recipient_label TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, updated_wall_ms INTEGER NOT NULL, failure_reason TEXT, PRIMARY KEY(emergency_event_id, channel, recipient_label))",
+        "CREATE INDEX IF NOT EXISTS idx_emergency_channels_event ON emergency_event_channels(emergency_event_id, updated_wall_ms DESC)",
+        "CREATE TABLE IF NOT EXISTS emergency_event_timeline (id TEXT PRIMARY KEY, emergency_event_id TEXT NOT NULL, event_type TEXT NOT NULL, status TEXT NOT NULL, created_wall_ms INTEGER NOT NULL, detail_json TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_emergency_timeline_event ON emergency_event_timeline(emergency_event_id, created_wall_ms ASC)",
+        "CREATE TABLE IF NOT EXISTS sos_test_recipients (id TEXT PRIMARY KEY, phone_number_enc TEXT NOT NULL, created_wall_ms INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE INDEX IF NOT EXISTS idx_sos_test_recipients_enabled ON sos_test_recipients(enabled, created_wall_ms DESC)"
       )
     )
   )

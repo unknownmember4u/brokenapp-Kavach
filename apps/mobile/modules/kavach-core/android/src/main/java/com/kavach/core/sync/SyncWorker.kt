@@ -30,15 +30,19 @@ class SyncWorker(
 
     return when (outcome) {
       is SyncOutcome.Synced -> {
-        if (runtime.dao.getUnsyncedLocationCount() > 0L) {
+        if (runtime.dao.getUnsyncedLocationCount() > 0L || runtime.dao.getPendingOutboxCount() > 0L) {
           enqueueImmediateSync(applicationContext)
         }
+        Result.success()
+      }
+      is SyncOutcome.AuthRevoked -> {
+        SyncWorker.cancelAll(applicationContext)
+        runtime.dao.clearCachesOnRevocation(System.currentTimeMillis())
         Result.success()
       }
       is SyncOutcome.NothingToSync,
       is SyncOutcome.Unauthenticated,
       is SyncOutcome.PermanentFailure,
-      is SyncOutcome.AuthRevoked,
       is SyncOutcome.BackoffActive -> Result.success()
       is SyncOutcome.RetryLater -> Result.retry()
     }
@@ -61,7 +65,7 @@ class SyncWorker(
         .build()
       WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
         ONE_TIME_WORK_NAME,
-        ExistingWorkPolicy.KEEP,
+        ExistingWorkPolicy.APPEND_OR_REPLACE,
         request
       )
     }

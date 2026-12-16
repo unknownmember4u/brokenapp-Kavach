@@ -9,6 +9,8 @@ interface HomeDashboardScreenProps {
   onOpenActiveJourney: () => void;
   onOpenLiveMap: () => void;
   onOpenOfflineMaps: () => void;
+  onOpenSos: () => void;
+  onOpenEmergencyHistory: () => void;
   onOpenDiagnostics: () => void;
   onOpenMapSpike: () => void;
   onRevisitOnboarding: () => void;
@@ -21,6 +23,8 @@ export function HomeDashboardScreen({
   onOpenActiveJourney,
   onOpenLiveMap,
   onOpenOfflineMaps,
+  onOpenSos,
+  onOpenEmergencyHistory,
   onOpenDiagnostics,
   onOpenMapSpike,
   onRevisitOnboarding
@@ -67,6 +71,11 @@ export function HomeDashboardScreen({
           {snapshot.qualityState}
         </Text>
       </View>
+
+      <Pressable testID="open-sos-btn" style={styles.sosBtn} onPress={onOpenSos}>
+        <Text style={styles.sosBtnText}>SOS / Emergency</Text>
+        <Text style={styles.sosBtnSub}>Hold-to-activate on next screen. No auto-dial.</Text>
+      </Pressable>
 
       {!snapshot.sharingEnabled ? (
         <Pressable
@@ -193,9 +202,19 @@ export function HomeDashboardScreen({
       </View>
 
       <View style={styles.navRow}>
+        <Pressable
+          testID="open-emergency-history-btn"
+          style={styles.navBtn}
+          onPress={onOpenEmergencyHistory}
+        >
+          <Text style={styles.navBtnText}>Emergency History</Text>
+        </Pressable>
         <Pressable style={styles.navBtn} onPress={onOpenDiagnostics}>
           <Text style={styles.navBtnText}>Diagnostics</Text>
         </Pressable>
+      </View>
+
+      <View style={styles.navRow}>
         <Pressable style={styles.navBtn} onPress={onOpenMapSpike}>
           <Text style={styles.navBtnText}>Map Spike</Text>
         </Pressable>
@@ -215,6 +234,15 @@ const styles = StyleSheet.create({
   bannerPaused: { backgroundColor: "#f1f5f9", borderColor: "#64748b" },
   bannerTitle: { fontSize: 15, fontWeight: "700", color: "#0f172a" },
   bannerSub: { fontSize: 12, color: "#334155" },
+  sosBtn: {
+    backgroundColor: "#b91c1c",
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: "center",
+    gap: 2
+  },
+  sosBtnText: { color: "#fff", fontWeight: "800", fontSize: 16 },
+  sosBtnSub: { color: "#fecaca", fontSize: 11 },
   startBtn: {
     backgroundColor: "#047857",
     paddingVertical: 14,

@@ -43,6 +43,8 @@ private class FakeOutboxStore : SyncOutboxStore {
   var lastSyncWallMs: Long? = null
   var clockSkewMs: Long = 0L
   val auditLogs = mutableListOf<Pair<String, String>>()
+  val metrics = mutableMapOf<String, Long>()
+  var circuit = SyncCircuitBreakerState()
 
   override fun getUnsyncedLocations(limit: Int): List<LocationRecordEntity> {
     return records.filter { !it.synced && !it.pinnedByEmergency || !it.synced }
@@ -60,6 +62,7 @@ private class FakeOutboxStore : SyncOutboxStore {
   override fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int): List<OutboxItemEntity> {
     return outboxItems
       .filter { !syncedOutboxIds.contains(it.id) && !failedOutboxIds.contains(it.id) }
+      .sortedBy { OutboxQueuePolicy.queueClass(it.type).priority * -1 }
       .take(limit)
   }
 
@@ -69,6 +72,29 @@ private class FakeOutboxStore : SyncOutboxStore {
 
   override fun markOutboxFailed(id: String) {
     failedOutboxIds.add(id)
+  }
+
+  override fun markOutboxRetry(
+    id: String,
+    retryCount: Int,
+    nextAttemptAtElapsedMs: Long,
+    nextAttemptAtWallMs: Long,
+    reason: String
+  ) {
+    outboxItems.replaceAll { row ->
+      if (row.id == id) row.copy(retryCount = retryCount, nextAttemptAtElapsedMs = nextAttemptAtElapsedMs,
+        nextAttemptAtWallMs = nextAttemptAtWallMs, lastError = reason) else row
+    }
+  }
+
+  override fun incrementMetric(metric: String, amount: Long, nowWallMs: Long) {
+    metrics[metric] = (metrics[metric] ?: 0L) + amount
+  }
+
+  override fun getCircuitBreaker(): SyncCircuitBreakerState = circuit
+
+  override fun saveCircuitBreaker(state: SyncCircuitBreakerState) {
+    circuit = state
   }
 
   override fun markLocationsSynced(ids: List<String>) {
@@ -476,5 +502,111 @@ class SyncEngineTest {
     assertEquals(itemId, capturedKey)
     assertEquals("https://kavach.local/api/v1/journeys", capturedUrl)
     assertTrue(outbox.syncedOutboxIds.contains(itemId))
+  }
+
+  @Test
+  fun prioritizesEmergencySosAheadOf200LocationBacklog() {
+    val (tokenStore, _) = createTokenStore()
+    val clock = FakeSyncClock()
+    tokenStore.saveSession(
+      StoredAuthSession(
+        baseUrl = "https://kavach.local",
+        accessToken = "acc-1",
+        refreshToken = "ref-1",
+        expiresAtEpochMs = clock.wallMs + 900_000L,
+        userId = "user-1",
+        role = "primary",
+        deviceId = "dev-1"
+      )
+    )
+    val outbox = FakeOutboxStore()
+    // Queue 200 location fixes AND 1 emergency activation outbox item
+    repeat(200) { idx ->
+      outbox.records.add(
+        LocationRecordEntity(
+          id = UuidV7Generator.generate(clock.wallMs + idx),
+          clientSeq = idx.toLong() + 1L,
+          latitude = 28.6139,
+          longitude = 77.209,
+          accuracy = 10.0,
+          altitude = null,
+          speed = 1.0,
+          bearing = 0.0,
+          provider = "fused",
+          isMock = false,
+          qualityState = "HIGH_CONFIDENCE",
+          batteryLevel = 80,
+          networkStatus = "online_wifi",
+          elapsedRealtimeMs = clock.elapsedMs + idx,
+          wallClockMs = clock.wallMs + idx
+        )
+      )
+    }
+    val emergencyId = UuidV7Generator.generate(clock.wallMs + 999L)
+    outbox.outboxItems.add(
+      OutboxItemEntity(
+        id = emergencyId,
+        type = "emergency.create",
+        priority = 1000,
+        payload = """{"method":"POST","path":"/api/v1/emergency","body":{"id":"$emergencyId"}}""",
+        status = "pending",
+        retryCount = 0,
+        nextAttemptAtElapsedMs = 0L,
+        createdAtWallMs = clock.wallMs,
+        expiresAtWallMs = Long.MAX_VALUE
+      )
+    )
+
+    val callOrder = mutableListOf<String>()
+    val transport = object : SyncTransport {
+      override fun postLocationsBatch(baseUrl: String, accessToken: String, payloadBytes: ByteArray, gzipped: Boolean): HttpTransportResponse {
+        callOrder.add("locations")
+        return HttpTransportResponse(200, """{"acceptedCount":50,"duplicateCount":0,"rejectedCount":0,"serverTimeMs":${clock.wallMs},"results":[]}""")
+      }
+      override fun refreshTokens(baseUrl: String, refreshToken: String, deviceId: String) = error("unused")
+      override fun getCurrentDevice(baseUrl: String, accessToken: String) = error("unused")
+      override fun sendOutboxRequest(method: String, url: String, accessToken: String, idempotencyKey: String, jsonBody: String): HttpTransportResponse {
+        callOrder.add("emergency")
+        return HttpTransportResponse(200, """{"id":"$emergencyId","status":"active"}""")
+      }
+    }
+
+    val engine = SyncEngine(tokenStore, outbox, transport, clock)
+    engine.syncPending()
+    assertTrue(callOrder.isNotEmpty())
+    assertEquals("emergency", callOrder.first())
+    assertTrue(outbox.syncedOutboxIds.contains(emergencyId))
+  }
+
+  @Test
+  fun classifiesConnectivityStatesCorrectlyForCaptivePortalOfflineAndUnreachableBackend() {
+    assertEquals(
+      "offline",
+      com.kavach.core.health.DeviceHealthCollector.classifyConnectivity(
+        hasNetwork = false, hasInternet = false, isCaptivePortal = false,
+        isValidated = false, isWifi = false, isCellular = false, circuitBreakerOpen = false
+      )
+    )
+    assertEquals(
+      "captive_portal",
+      com.kavach.core.health.DeviceHealthCollector.classifyConnectivity(
+        hasNetwork = true, hasInternet = true, isCaptivePortal = true,
+        isValidated = false, isWifi = true, isCellular = false, circuitBreakerOpen = false
+      )
+    )
+    assertEquals(
+      "online_backend_unreachable",
+      com.kavach.core.health.DeviceHealthCollector.classifyConnectivity(
+        hasNetwork = true, hasInternet = true, isCaptivePortal = false,
+        isValidated = true, isWifi = true, isCellular = false, circuitBreakerOpen = true
+      )
+    )
+    assertEquals(
+      "online_wifi",
+      com.kavach.core.health.DeviceHealthCollector.classifyConnectivity(
+        hasNetwork = true, hasInternet = true, isCaptivePortal = false,
+        isValidated = true, isWifi = true, isCellular = false, circuitBreakerOpen = false
+      )
+    )
   }
 }

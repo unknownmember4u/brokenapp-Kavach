@@ -7,7 +7,13 @@ export type AccuracyClassification = "excellent" | "good" | "moderate" | "low" |
 
 export type MovementState = "stationary" | "walking" | "vehicle" | "unknown";
 
-export type NetworkStatus = "online_wifi" | "online_cellular" | "offline" | "unknown";
+export type NetworkStatus =
+  | "online_wifi"
+  | "online_cellular"
+  | "offline"
+  | "captive_portal"
+  | "online_backend_unreachable"
+  | "unknown";
 
 export type JourneyState =
   | "draft"
@@ -101,8 +107,31 @@ export interface SavedDestination {
   preferredRouteMode: RouteMode;
   category: DestinationCategory;
   isDefault: boolean;
+  version?: number;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UserSettingsRecord {
+  userId: string;
+  preferredRouteMode: RouteMode;
+  defaultGeofenceRadiusM: number;
+  missingHeartbeatThresholdMs: number;
+  lowLightMap: boolean;
+  version: number;
+  updatedSeq: number;
+  updatedAt: string;
+}
+
+export interface HeartbeatStatusSnapshot {
+  subjectUserId: string;
+  activeSharing: boolean;
+  lastHeartbeatAt: string | null;
+  elapsedSinceHeartbeatMs: number | null;
+  thresholdMs: number;
+  overdue: boolean;
+  statusNote: string;
 }
 
 export interface DestinationSearchResult {
@@ -240,6 +269,7 @@ export type SseEventType =
   | "location.updated"
   | "journey.updated"
   | "emergency.updated"
+  | "notification.updated"
   | "health.updated"
   | "presence.updated"
   | "heartbeat";

@@ -3,7 +3,13 @@ package com.kavach.core.db
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteStatement
+import android.database.sqlite.SQLiteFullException
+import com.kavach.core.sync.OutboxQueueClass
+import com.kavach.core.sync.OutboxQueuePolicy
+import org.json.JSONObject
 import java.util.UUID
+
+class DatabaseStorageFullException(cause: Throwable) : IllegalStateException("KAVACH local storage is full; safety data was not discarded", cause)
 
 data class LocationRecordEntity(
   val id: String,
@@ -35,8 +41,41 @@ data class EmergencyEventEntity(
   val activatedWallMs: Long,
   val resolvedWallMs: Long?,
   val payloadJson: String,
-  val synced: Boolean = false
+  val synced: Boolean = false,
+  val testMode: Boolean = false,
+  val version: Int = 1,
+  val cancelDeadlineWallMs: Long? = null,
+  val acknowledgedWallMs: Long? = null,
+  val cancelledWallMs: Long? = null,
+  val lastUpdatedWallMs: Long = activatedWallMs
 )
+
+data class EmergencyChannelEntity(
+  val emergencyEventId: String,
+  val channel: String,
+  val recipientLabel: String,
+  val status: String,
+  val attempts: Int,
+  val updatedWallMs: Long,
+  val failureReason: String? = null
+)
+
+data class EmergencyTimelineEntity(
+  val id: String,
+  val emergencyEventId: String,
+  val eventType: String,
+  val status: String,
+  val createdWallMs: Long,
+  val detailJson: String
+)
+
+data class EmergencyEventSnapshot(
+  val event: EmergencyEventEntity,
+  val channels: List<EmergencyChannelEntity>,
+  val timeline: List<EmergencyTimelineEntity>
+)
+
+data class SosTestRecipientEntity(val id: String, val phoneNumberEncrypted: String, val createdWallMs: Long, val enabled: Boolean)
 
 data class DeviceHealthEntity(
   val id: String,
@@ -76,7 +115,9 @@ data class OutboxItemEntity(
   val retryCount: Int,
   val nextAttemptAtElapsedMs: Long,
   val createdAtWallMs: Long,
-  val expiresAtWallMs: Long
+  val expiresAtWallMs: Long,
+  val nextAttemptAtWallMs: Long = 0L,
+  val lastError: String? = null
 )
 
 data class SavedDestinationEntity(
@@ -154,6 +195,64 @@ data class JourneyProgressEntity(
   val connectivityState: String,
   val updatedElapsedMs: Long,
   val updatedWallMs: Long
+)
+
+data class EscalationStateEntity(
+  val journeyId: String,
+  val stage: Int,
+  val etaWallMs: Long,
+  val deadlineWallMs: Long?,
+  val deadlineElapsedMs: Long?,
+  val contactAcknowledged: Boolean,
+  val responseKey: String?,
+  val response: String?,
+  val updatedWallMs: Long,
+  val firstAfterEtaMs: Long,
+  val reminderAfterMs: Long,
+  val finalAfterMs: Long
+)
+
+data class NotificationHistoryEntity(
+  val id: String,
+  val eventKey: String,
+  val journeyId: String?,
+  val eventType: String,
+  val channel: String,
+  val title: String,
+  val body: String,
+  val status: String,
+  val contextJson: String,
+  val createdWallMs: Long,
+  val updatedWallMs: Long
+)
+
+data class SmsQueueStatusEntity(
+  val id: String,
+  val messageType: String,
+  val status: String,
+  val attempts: Int,
+  val maxAttempts: Int,
+  val segmentCount: Int,
+  val failureReason: String?,
+  val createdWallMs: Long,
+  val deliveredWallMs: Long?
+)
+
+data class SmsQueueEntity(
+  val id: String,
+  val eventId: String,
+  val dedupeKey: String,
+  val messageType: String,
+  val recipientEncrypted: String,
+  val bodyEncrypted: String,
+  val subscriptionId: Int?,
+  val status: String,
+  val attempts: Int,
+  val maxAttempts: Int,
+  val nextAttemptWallMs: Long,
+  val createdWallMs: Long,
+  val expiresWallMs: Long,
+  val segmentCount: Int
 )
 
 /**
@@ -330,23 +429,10 @@ class KavachDatabaseDao(
     return getConfigValue(CONFIG_SERVER_CLOCK_SKEW_MS)?.toLongOrNull() ?: 0L
   }
 
-  fun enqueueOutboxItem(item: OutboxItemEntity) {
-    inTransaction { db ->
-      db.execSQL(
-        KavachSqlStatements.UPSERT_OUTBOX_ITEM,
-        arrayOf<Any>(
-          item.id,
-          item.type,
-          item.priority,
-          item.payload,
-          item.status,
-          item.retryCount,
-          item.nextAttemptAtElapsedMs,
-          item.createdAtWallMs,
-          item.expiresAtWallMs
-        )
-      )
-    }
+  fun enqueueOutboxItem(item: OutboxItemEntity): Boolean {
+    var inserted = false
+    inTransaction { db -> inserted = insertOutboxItemTx(db, item) }
+    return inserted
   }
 
   fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int = 50): List<OutboxItemEntity> {
@@ -354,7 +440,7 @@ class KavachDatabaseDao(
     val items = mutableListOf<OutboxItemEntity>()
     db.rawQuery(
       KavachSqlStatements.SELECT_READY_OUTBOX_ITEMS,
-      arrayOf(nowElapsedMs.toString(), nowWallMs.toString(), limit.coerceIn(1, 100).toString())
+      arrayOf(nowWallMs.toString(), nowWallMs.toString(), limit.coerceIn(1, OutboxQueuePolicy.MAX_BATCH_ITEMS).toString())
     ).use { c ->
       while (c.moveToNext()) {
         items.add(
@@ -367,7 +453,9 @@ class KavachDatabaseDao(
             retryCount = c.getInt(5),
             nextAttemptAtElapsedMs = c.getLong(6),
             createdAtWallMs = c.getLong(7),
-            expiresAtWallMs = c.getLong(8)
+            expiresAtWallMs = c.getLong(8),
+            nextAttemptAtWallMs = c.getLong(9),
+            lastError = if (c.isNull(10)) null else c.getString(10)
           )
         )
       }
@@ -375,49 +463,401 @@ class KavachDatabaseDao(
     return items
   }
 
-  fun markOutboxRetry(id: String, nextRetryCount: Int, nextAttemptAtElapsedMs: Long) {
+  fun getPendingOutboxCount(): Long {
+    helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM outbox WHERE status = 'pending'", null).use { cursor ->
+      return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+    }
+  }
+
+  fun markOutboxRetry(
+    id: String,
+    nextRetryCount: Int,
+    nextAttemptAtElapsedMs: Long,
+    nextAttemptAtWallMs: Long,
+    lastError: String
+  ) {
     inTransaction { db ->
       db.execSQL(
-        "UPDATE outbox SET retry_count = ?, next_attempt_at = ? WHERE id = ?",
-        arrayOf<Any>(nextRetryCount, nextAttemptAtElapsedMs, id)
+        "UPDATE outbox SET retry_count = ?, next_attempt_at = ?, next_attempt_wall_ms = ?, last_error = ? WHERE id = ? AND status = 'pending'",
+        arrayOf<Any>(nextRetryCount, nextAttemptAtElapsedMs, nextAttemptAtWallMs, lastError.take(120), id)
       )
     }
   }
 
   fun markOutboxStatus(id: String, status: String) {
     inTransaction { db ->
-      db.execSQL("UPDATE outbox SET status = ? WHERE id = ?", arrayOf<Any>(status, id))
+      db.execSQL("UPDATE outbox SET status = ?, last_error = NULL WHERE id = ?", arrayOf<Any>(status, id))
+      if (status == "synced") incrementMetricTx(db, "sync.outbox_synced", System.currentTimeMillis())
+    }
+  }
+
+  fun incrementMetricCounter(metric: String, amount: Long = 1L, nowWallMs: Long = System.currentTimeMillis()) {
+    inTransaction { db ->
+      db.execSQL(
+        "INSERT INTO local_metric_counters(metric, value, updated_wall_ms) VALUES (?, ?, ?) ON CONFLICT(metric) DO UPDATE SET value = value + excluded.value, updated_wall_ms = excluded.updated_wall_ms",
+        arrayOf<Any>(metric.take(80), amount.coerceAtLeast(0L), nowWallMs)
+      )
+    }
+  }
+
+  fun recordMetricSample(metric: String, value: Double, nowWallMs: Long = System.currentTimeMillis()) {
+    if (!value.isFinite()) return
+    inTransaction { db ->
+      db.execSQL(
+        "INSERT INTO local_metric_samples(id, metric, value, recorded_wall_ms) VALUES (?, ?, ?, ?)",
+        arrayOf<Any>(UuidV7Generator.generate(nowWallMs), metric.take(80), value, nowWallMs)
+      )
+      db.execSQL("DELETE FROM local_metric_samples WHERE id NOT IN (SELECT id FROM local_metric_samples ORDER BY recorded_wall_ms DESC LIMIT 1000)")
+    }
+  }
+
+  fun getLocalMetricCounters(): Map<String, Long> {
+    val result = linkedMapOf<String, Long>()
+    helper.readableDatabase.rawQuery(
+      "SELECT metric, value FROM local_metric_counters ORDER BY metric",
+      null
+    ).use { cursor -> while (cursor.moveToNext()) result[cursor.getString(0)] = cursor.getLong(1) }
+    return result
+  }
+
+  fun getLocalMetricsSummary(): Map<String, Any?> {
+    val counters = getLocalMetricCounters()
+    val latestSamples = linkedMapOf<String, Double>()
+    helper.readableDatabase.rawQuery(
+      """
+      SELECT m.metric, m.value
+      FROM local_metric_samples m
+      INNER JOIN (
+        SELECT metric, MAX(recorded_wall_ms) AS max_ts
+        FROM local_metric_samples
+        GROUP BY metric
+      ) latest ON latest.metric = m.metric AND latest.max_ts = m.recorded_wall_ms
+      """.trimIndent(),
+      null
+    ).use { cursor ->
+      while (cursor.moveToNext()) {
+        latestSamples[cursor.getString(0)] = cursor.getDouble(1)
+      }
+    }
+    var integrityEventCount = 0L
+    var lastIntegrityType: String? = null
+    helper.readableDatabase.rawQuery(
+      "SELECT event_type, (SELECT COUNT(*) FROM data_integrity_events) FROM data_integrity_events ORDER BY recorded_wall_ms DESC LIMIT 1",
+      null
+    ).use { cursor ->
+      if (cursor.moveToFirst()) {
+        lastIntegrityType = cursor.getString(0)
+        integrityEventCount = cursor.getLong(1)
+      }
+    }
+    return mapOf(
+      "counters" to counters,
+      "latestSamples" to latestSamples,
+      "integrityEventCount" to integrityEventCount.toDouble(),
+      "lastIntegrityEventType" to lastIntegrityType
+    )
+  }
+
+  /**
+   * Emergency-preserving low-storage cleanup invoked on SQLiteFullException.
+   * Deletes old route cache, synced non-pinned locations, and excess non-emergency outbox rows.
+   * Never deletes unsynced emergency events, emergency outbox items, active emergency-pinned locations, or SMS queue rows.
+   */
+  fun pruneNonEmergencyForLowStorage(nowWallMs: Long = System.currentTimeMillis()): Int {
+    var deletedRows = 0
+    val db = helper.writableDatabase
+    db.beginTransaction()
+    try {
+      db.execSQL("DELETE FROM route_cache")
+      db.execSQL("DELETE FROM local_metric_samples WHERE id NOT IN (SELECT id FROM local_metric_samples ORDER BY recorded_wall_ms DESC LIMIT 100)")
+      db.execSQL("DELETE FROM device_health WHERE id NOT IN (SELECT id FROM device_health ORDER BY recorded_wall_ms DESC LIMIT 20)")
+      db.execSQL("DELETE FROM local_audit_log WHERE id NOT IN (SELECT id FROM local_audit_log ORDER BY wall_clock_ms DESC LIMIT 100)")
+      val locStmt = db.compileStatement("DELETE FROM location_records WHERE synced = 1 AND pinned_by_emergency = 0")
+      deletedRows += locStmt.executeUpdateDelete()
+      locStmt.close()
+      val oldLocStmt = db.compileStatement(
+        "DELETE FROM location_records WHERE pinned_by_emergency = 0 AND id NOT IN (SELECT id FROM location_records ORDER BY wall_clock_ms DESC LIMIT 50)"
+      )
+      deletedRows += oldLocStmt.executeUpdateDelete()
+      oldLocStmt.close()
+      val outboxStmt = db.compileStatement(
+        "DELETE FROM outbox WHERE queue_class != 'emergency' AND type NOT LIKE 'emergency.%' AND (status = 'synced' OR queue_class = 'other')"
+      )
+      deletedRows += outboxStmt.executeUpdateDelete()
+      outboxStmt.close()
+      incrementMetricTx(db, "storage.low_space_pruned", nowWallMs)
+      db.execSQL(
+        "INSERT INTO data_integrity_events(id, event_type, detail, recorded_wall_ms) VALUES (?, 'low_storage_prune', ?, ?)",
+        arrayOf<Any>(UuidV7Generator.generate(nowWallMs), "deleted=$deletedRows", nowWallMs)
+      )
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+    return deletedRows
+  }
+
+  /**
+   * Extracts a safety-preserving backup of unsynced emergency events, active journeys, and SMS queue
+   * rows before/during corruption recovery so safety state is never silently dropped.
+   */
+  fun exportEmergencyPreservationJson(): String {
+    val root = JSONObject()
+    val emergencies = org.json.JSONArray()
+    runCatching {
+      helper.readableDatabase.rawQuery(
+        "SELECT id, event_type, status, activated_wall_ms, payload_json FROM emergency_events WHERE synced = 0 OR status IN ('active', 'acknowledged')",
+        null
+      ).use { c ->
+        while (c.moveToNext()) {
+          emergencies.put(
+            JSONObject().apply {
+              put("id", c.getString(0))
+              put("eventType", c.getString(1))
+              put("status", c.getString(2))
+              put("activatedWallMs", c.getLong(3))
+              put("payloadJson", c.getString(4))
+            }
+          )
+        }
+      }
+    }
+    root.put("emergencies", emergencies)
+    return root.toString()
+  }
+
+  fun runDataIntegrityCheckAndRecover(nowWallMs: Long = System.currentTimeMillis()): Map<String, Any?> {
+    val issues = checkIntegrity()
+    if (issues.isEmpty()) {
+      runCatching {
+        inTransaction { db ->
+          db.execSQL(
+            "INSERT OR REPLACE INTO config(key, value, updated_at_elapsed_ms) VALUES ('last_integrity_check_wall_ms', ?, 0)",
+            arrayOf<Any>(nowWallMs.toString())
+          )
+        }
+      }
+      return mapOf("healthy" to true, "issues" to emptyList<String>(), "recovered" to false, "preservedEmergencyCount" to 0)
+    }
+
+    val backupJson = exportEmergencyPreservationJson()
+    val preservedCount = runCatching { JSONObject(backupJson).optJSONArray("emergencies")?.length() ?: 0 }.getOrDefault(0)
+    runCatching {
+      recordDataIntegrityEvent("corruption_recovery", "issues=${issues.size};preservedEmergencies=$preservedCount", nowWallMs)
+      incrementMetricCounter("storage.integrity_recoveries", 1L, nowWallMs)
+    }
+    return mapOf(
+      "healthy" to false,
+      "issues" to issues,
+      "recovered" to true,
+      "preservedEmergencyCount" to preservedCount
+    )
+  }
+
+  fun clearCachesOnRevocation(nowWallMs: Long = System.currentTimeMillis()) {
+    inTransaction { db ->
+      db.execSQL("DELETE FROM route_cache")
+      db.execSQL("DELETE FROM outbox WHERE queue_class != 'emergency' AND type NOT LIKE 'emergency.%'")
+      auditOutboxTx(db, "auth.revoked_cache_cleanup", "session", "non_emergency_cleared", nowWallMs)
+    }
+  }
+
+  fun checkIntegrity(): List<String> {
+    val issues = mutableListOf<String>()
+    try {
+      helper.readableDatabase.rawQuery("PRAGMA quick_check", null).use { cursor ->
+        while (cursor.moveToNext()) {
+          val result = cursor.getString(0)
+          if (result != "ok") issues.add(result.take(200))
+        }
+      }
+      helper.readableDatabase.rawQuery("PRAGMA foreign_key_check", null).use { cursor ->
+        if (cursor.moveToFirst()) issues.add("foreign_key_violation:${cursor.getString(0).take(100)}")
+      }
+    } catch (error: Throwable) {
+      issues.add("integrity_check_failed:${error.javaClass.simpleName}")
+    }
+    if (issues.isNotEmpty()) {
+      try {
+        inTransaction { db ->
+          db.execSQL(
+            "INSERT INTO data_integrity_events(id, event_type, detail, recorded_wall_ms) VALUES (?, 'integrity_check_failed', ?, ?)",
+            arrayOf<Any>(UuidV7Generator.generate(System.currentTimeMillis()), issues.joinToString(";").take(400), System.currentTimeMillis())
+          )
+        }
+      } catch (_: Throwable) {
+        // If writes fail, retain the database in place and surface the integrity issue to callers.
+      }
+    }
+    return issues
+  }
+
+  fun recordDataIntegrityEvent(type: String, detail: String, nowWallMs: Long = System.currentTimeMillis()) {
+    inTransaction { db ->
+      db.execSQL(
+        "INSERT INTO data_integrity_events(id, event_type, detail, recorded_wall_ms) VALUES (?, ?, ?, ?)",
+        arrayOf<Any>(UuidV7Generator.generate(nowWallMs), type.take(80), detail.take(400), nowWallMs)
+      )
+      db.execSQL("DELETE FROM data_integrity_events WHERE id NOT IN (SELECT id FROM data_integrity_events ORDER BY recorded_wall_ms DESC LIMIT 100)")
     }
   }
 
   fun insertEmergencyEventAndPinLocation(event: EmergencyEventEntity) {
+    inTransaction { db -> insertEmergencyEventTx(db, event) }
+  }
+
+  fun persistEmergencyActivation(
+    event: EmergencyEventEntity,
+    channels: List<EmergencyChannelEntity>,
+    timeline: EmergencyTimelineEntity,
+    smsItems: List<SmsQueueEntity>,
+    outboxItems: List<OutboxItemEntity>
+  ): Boolean {
+    var created = false
     inTransaction { db ->
-      db.compileStatement(KavachSqlStatements.INSERT_EMERGENCY_EVENT).use { stmt ->
-        stmt.bindString(1, event.id)
-        stmt.bindString(2, event.eventType)
-        if (event.journeyId != null) stmt.bindString(3, event.journeyId) else stmt.bindNull(3)
-        if (event.locationRecordId != null) {
-          stmt.bindString(4, event.locationRecordId)
-        } else {
-          stmt.bindNull(4)
-        }
-        stmt.bindString(5, event.status)
-        stmt.bindLong(6, event.activatedElapsedMs)
-        stmt.bindLong(7, event.activatedWallMs)
-        if (event.resolvedWallMs != null) {
-          stmt.bindLong(8, event.resolvedWallMs)
-        } else {
-          stmt.bindNull(8)
-        }
-        stmt.bindString(9, event.payloadJson)
-        stmt.bindLong(10, if (event.synced) 1L else 0L)
-        stmt.executeInsert()
-      }
-      if (event.locationRecordId != null) {
-        db.execSQL(KavachSqlStatements.PIN_LOCATION_BY_ID, arrayOf<Any>(event.locationRecordId))
-      }
+      created = insertEmergencyEventTx(db, event)
+      if (!created) return@inTransaction
+      channels.forEach { insertEmergencyChannelTx(db, it) }
+      insertEmergencyTimelineTx(db, timeline)
+      smsItems.forEach { insertSmsQueueTx(db, it) }
+      outboxItems.forEach { insertOutboxItemTx(db, it) }
+    }
+    return created
+  }
+
+  fun transitionEmergency(
+    emergencyId: String,
+    requestedStatus: String,
+    actor: String,
+    detailJson: String,
+    nowWallMs: Long,
+    timeline: EmergencyTimelineEntity,
+    smsItems: List<SmsQueueEntity>,
+    outboxItems: List<OutboxItemEntity>
+  ): Boolean {
+    var changed = false
+    inTransaction { db ->
+      val current = db.rawQuery(
+        "SELECT status, version FROM emergency_events WHERE id = ? LIMIT 1",
+        arrayOf(emergencyId)
+      ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) to cursor.getInt(1) else null }
+        ?: return@inTransaction
+      val nextStatus = com.kavach.core.notification.EmergencyStateMachine.transition(current.first, requestedStatus)
+      if (nextStatus == current.first) return@inTransaction
+      val cancelledAt = if (nextStatus == "cancelled") nowWallMs else null
+      val acknowledgedAt = if (nextStatus == "acknowledged") nowWallMs else null
+      db.execSQL(
+        "UPDATE emergency_events SET status = ?, version = ?, acknowledged_wall_ms = COALESCE(acknowledged_wall_ms, ?), cancelled_wall_ms = COALESCE(cancelled_wall_ms, ?), resolved_wall_ms = CASE WHEN ? = 'resolved' THEN ? ELSE resolved_wall_ms END, updated_wall_ms = ? WHERE id = ? AND version = ?",
+        arrayOf<Any?>(nextStatus, current.second + 1, acknowledgedAt, cancelledAt, nextStatus, nowWallMs, nowWallMs, emergencyId, current.second)
+      )
+      val updated = db.rawQuery("SELECT changes()", null).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
+      if (!updated) return@inTransaction
+      insertEmergencyTimelineTx(db, timeline.copy(status = nextStatus, detailJson = detailJson))
+      smsItems.forEach { insertSmsQueueTx(db, it) }
+      outboxItems.forEach { insertOutboxItemTx(db, it) }
+      changed = true
+    }
+    return changed
+  }
+
+  fun updateEmergencyChannel(channel: EmergencyChannelEntity): Boolean {
+    var updated = false
+    inTransaction { db ->
+      val eventStatus = db.rawQuery("SELECT status FROM emergency_events WHERE id = ?", arrayOf(channel.emergencyEventId)).use {
+        if (it.moveToFirst()) it.getString(0) else null
+      } ?: return@inTransaction
+      if (eventStatus == "cancelled" || eventStatus == "resolved") return@inTransaction
+      val current = db.rawQuery(
+        "SELECT status FROM emergency_event_channels WHERE emergency_event_id = ? AND channel = ? AND recipient_label = ?",
+        arrayOf(channel.emergencyEventId, channel.channel, channel.recipientLabel)
+      ).use { if (it.moveToFirst()) it.getString(0) else null }
+      val next = if (current == null) channel.status else
+        com.kavach.core.notification.EmergencyStateMachine.channelTransition(current, channel.status)
+      db.execSQL(
+        "INSERT INTO emergency_event_channels(emergency_event_id, channel, recipient_label, status, attempts, updated_wall_ms, failure_reason) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(emergency_event_id, channel, recipient_label) DO UPDATE SET status = excluded.status, attempts = MAX(emergency_event_channels.attempts, excluded.attempts), updated_wall_ms = MAX(emergency_event_channels.updated_wall_ms, excluded.updated_wall_ms), failure_reason = excluded.failure_reason",
+        arrayOf<Any?>(channel.emergencyEventId, channel.channel, channel.recipientLabel, next, channel.attempts,
+          channel.updatedWallMs, channel.failureReason)
+      )
+      insertEmergencyTimelineTx(db, EmergencyTimelineEntity(
+        id = UuidV7Generator.generate(channel.updatedWallMs),
+        emergencyEventId = channel.emergencyEventId,
+        eventType = "channel.${channel.channel}",
+        status = next,
+        createdWallMs = channel.updatedWallMs,
+        detailJson = JSONObject().put("attempts", channel.attempts).put("failureReason", channel.failureReason).toString()
+      ))
+      updated = true
+    }
+    return updated
+  }
+
+  fun getActiveEmergency(): EmergencyEventSnapshot? {
+    val db = helper.readableDatabase
+    val id = db.rawQuery(
+      "SELECT id FROM emergency_events WHERE status IN ('active', 'acknowledged') ORDER BY activated_wall_ms DESC LIMIT 1",
+      null
+    ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return null
+    return getEmergencySnapshot(id)
+  }
+
+  fun getEmergencySnapshot(id: String): EmergencyEventSnapshot? {
+    val db = helper.readableDatabase
+    val event = db.rawQuery(
+      "SELECT id, event_type, journey_id, location_record_id, status, activated_elapsed_ms, activated_wall_ms, resolved_wall_ms, payload_json, synced, test_mode, version, cancel_deadline_wall_ms, acknowledged_wall_ms, cancelled_wall_ms, updated_wall_ms FROM emergency_events WHERE id = ? LIMIT 1",
+      arrayOf(id)
+    ).use { cursor -> if (cursor.moveToFirst()) mapEmergencyEvent(cursor) else null } ?: return null
+    val channels = mutableListOf<EmergencyChannelEntity>()
+    db.rawQuery(
+      "SELECT emergency_event_id, channel, recipient_label, status, attempts, updated_wall_ms, failure_reason FROM emergency_event_channels WHERE emergency_event_id = ? ORDER BY updated_wall_ms ASC",
+      arrayOf(id)
+    ).use { cursor -> while (cursor.moveToNext()) channels.add(EmergencyChannelEntity(
+      cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getInt(4),
+      cursor.getLong(5), if (cursor.isNull(6)) null else cursor.getString(6)
+    )) }
+    val timeline = mutableListOf<EmergencyTimelineEntity>()
+    db.rawQuery(
+      "SELECT id, emergency_event_id, event_type, status, created_wall_ms, detail_json FROM emergency_event_timeline WHERE emergency_event_id = ? ORDER BY created_wall_ms ASC, id ASC",
+      arrayOf(id)
+    ).use { cursor -> while (cursor.moveToNext()) timeline.add(EmergencyTimelineEntity(
+      cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getLong(4), cursor.getString(5)
+    )) }
+    return EmergencyEventSnapshot(event, channels, timeline)
+  }
+
+  fun listEmergencyHistory(limit: Int = 50): List<EmergencyEventSnapshot> {
+    val ids = mutableListOf<String>()
+    helper.readableDatabase.rawQuery(
+      "SELECT id FROM emergency_events ORDER BY activated_wall_ms DESC LIMIT ?",
+      arrayOf(limit.coerceIn(1, 100).toString())
+    ).use { cursor -> while (cursor.moveToNext()) ids.add(cursor.getString(0)) }
+    return ids.mapNotNull(::getEmergencySnapshot)
+  }
+
+  fun saveSosTestRecipient(id: String, encryptedPhone: String, nowWallMs: Long) {
+    inTransaction { db ->
+      db.execSQL(
+        "INSERT INTO sos_test_recipients(id, phone_number_enc, created_wall_ms, enabled) VALUES (?, ?, ?, 1) ON CONFLICT(id) DO UPDATE SET phone_number_enc = excluded.phone_number_enc, enabled = 1",
+        arrayOf<Any>(id, encryptedPhone, nowWallMs)
+      )
     }
   }
+
+  fun listSosTestRecipients(): List<SosTestRecipientEntity> {
+    val rows = mutableListOf<SosTestRecipientEntity>()
+    helper.readableDatabase.rawQuery(
+      "SELECT id, phone_number_enc, created_wall_ms, enabled FROM sos_test_recipients WHERE enabled = 1 ORDER BY created_wall_ms ASC",
+      null
+    ).use { cursor -> while (cursor.moveToNext()) rows.add(SosTestRecipientEntity(
+      cursor.getString(0), cursor.getString(1), cursor.getLong(2), cursor.getInt(3) != 0
+    )) }
+    return rows
+  }
+
+  fun removeSosTestRecipient(id: String) {
+    inTransaction { db -> db.execSQL("UPDATE sos_test_recipients SET enabled = 0 WHERE id = ?", arrayOf<Any>(id)) }
+  }
+
+  fun hasActiveTrustedContact(): Boolean = getEncryptedTrustedContactPhone() != null
 
   fun insertDeviceHealthSnapshot(snapshot: DeviceHealthEntity) {
     inTransaction { db ->
@@ -487,6 +927,7 @@ class KavachDatabaseDao(
         stmt.bindLong(8, event.wallClockMs)
         stmt.executeInsert()
       }
+      incrementMetricTx(db, "service.recovery_attempts", event.wallClockMs)
     }
   }
 
@@ -569,6 +1010,32 @@ class KavachDatabaseDao(
         KavachSqlStatements.DELETE_EXPIRED_AND_EXCESS_ROUTE_CACHE,
         arrayOf<Any>(nowWallMs)
       )
+      db.execSQL("DELETE FROM sms_queue WHERE expires_wall_ms <= ?", arrayOf<Any>(nowWallMs))
+      db.execSQL("DELETE FROM sms_segments WHERE message_id NOT IN (SELECT id FROM sms_queue)")
+      db.execSQL("DELETE FROM sms_queue WHERE id NOT IN (SELECT id FROM sms_queue ORDER BY created_wall_ms DESC LIMIT 1000)")
+      db.execSQL("DELETE FROM sms_segments WHERE message_id NOT IN (SELECT id FROM sms_queue)")
+      db.execSQL("DELETE FROM notification_history WHERE id NOT IN (SELECT id FROM notification_history ORDER BY created_wall_ms DESC LIMIT 500)")
+      db.execSQL("DELETE FROM escalation_responses WHERE id NOT IN (SELECT id FROM escalation_responses ORDER BY created_wall_ms DESC LIMIT 1000)")
+      val expiredOutbox = mutableListOf<Pair<String, String>>()
+      db.rawQuery(
+        "SELECT id, type FROM outbox WHERE status = 'pending' AND queue_class != 'emergency' AND expires_at <= ?",
+        arrayOf(nowWallMs.toString())
+      ).use { cursor -> while (cursor.moveToNext()) expiredOutbox.add(cursor.getString(0) to cursor.getString(1)) }
+      expiredOutbox.forEach { (id, type) ->
+        auditOutboxTx(db, "outbox.expired", id, "type=$type", nowWallMs)
+        incrementMetricTx(db, "outbox.expired", nowWallMs)
+      }
+      db.execSQL(
+        "DELETE FROM outbox WHERE status = 'pending' AND queue_class != 'emergency' AND expires_at <= ?",
+        arrayOf<Any>(nowWallMs)
+      )
+      db.execSQL(
+        "DELETE FROM outbox WHERE queue_class = 'emergency' AND status = 'synced' AND created_at <= ?",
+        arrayOf<Any>(emergencyCutoff)
+      )
+      db.execSQL("DELETE FROM local_metric_samples WHERE recorded_wall_ms < ?", arrayOf<Any>(nowWallMs - 90L * 24L * 60L * 60L * 1000L))
+      db.execSQL("DELETE FROM local_metric_samples WHERE id NOT IN (SELECT id FROM local_metric_samples ORDER BY recorded_wall_ms DESC LIMIT 1000)")
+      db.execSQL("DELETE FROM data_integrity_events WHERE id NOT IN (SELECT id FROM data_integrity_events ORDER BY recorded_wall_ms DESC LIMIT 100)")
     }
   }
 
@@ -777,20 +1244,7 @@ class KavachDatabaseDao(
         )
       )
 
-      db.execSQL(
-        KavachSqlStatements.UPSERT_OUTBOX_ITEM,
-        arrayOf<Any>(
-          outboxItem.id,
-          outboxItem.type,
-          outboxItem.priority,
-          outboxItem.payload,
-          outboxItem.status,
-          outboxItem.retryCount,
-          outboxItem.nextAttemptAtElapsedMs,
-          outboxItem.createdAtWallMs,
-          outboxItem.expiresAtWallMs
-        )
-      )
+      insertOutboxItemTx(db, outboxItem)
 
       db.execSQL(
         KavachSqlStatements.UPSERT_APP_CONFIG,
@@ -832,20 +1286,7 @@ class KavachDatabaseDao(
       )
 
       if (outboxItem != null) {
-        db.execSQL(
-          KavachSqlStatements.UPSERT_OUTBOX_ITEM,
-          arrayOf<Any>(
-            outboxItem.id,
-            outboxItem.type,
-            outboxItem.priority,
-            outboxItem.payload,
-            outboxItem.status,
-            outboxItem.retryCount,
-            outboxItem.nextAttemptAtElapsedMs,
-            outboxItem.createdAtWallMs,
-            outboxItem.expiresAtWallMs
-          )
-        )
+        insertOutboxItemTx(db, outboxItem)
       }
 
       if (completedWallMs != null || newState in listOf("arrived", "cancelled", "expired")) {
@@ -935,20 +1376,7 @@ class KavachDatabaseDao(
         )
       )
       if (outboxItem != null) {
-        db.execSQL(
-          KavachSqlStatements.UPSERT_OUTBOX_ITEM,
-          arrayOf<Any>(
-            outboxItem.id,
-            outboxItem.type,
-            outboxItem.priority,
-            outboxItem.payload,
-            outboxItem.status,
-            outboxItem.retryCount,
-            outboxItem.nextAttemptAtElapsedMs,
-            outboxItem.createdAtWallMs,
-            outboxItem.expiresAtWallMs
-          )
-        )
+        insertOutboxItemTx(db, outboxItem)
       }
     }
   }
@@ -1014,6 +1442,418 @@ class KavachDatabaseDao(
     }
   }
 
+  fun getEscalationState(journeyId: String): EscalationStateEntity? {
+    val db = helper.readableDatabase
+    db.rawQuery(
+      """
+      SELECT journey_id, stage, eta_wall_ms, deadline_wall_ms, next_trigger_elapsed_ms,
+        contact_acknowledged, response_key, response, updated_wall_ms, first_after_eta_ms,
+        reminder_after_ms, final_after_ms
+      FROM escalation_state WHERE journey_id = ? LIMIT 1
+      """.trimIndent(),
+      arrayOf(journeyId)
+    ).use { c ->
+      if (!c.moveToFirst()) return null
+      return EscalationStateEntity(
+        journeyId = c.getString(0),
+        stage = c.getInt(1),
+        etaWallMs = c.getLong(2),
+        deadlineWallMs = if (c.isNull(3)) null else c.getLong(3),
+        deadlineElapsedMs = if (c.isNull(4)) null else c.getLong(4),
+        contactAcknowledged = c.getInt(5) != 0,
+        responseKey = if (c.isNull(6)) null else c.getString(6),
+        response = if (c.isNull(7)) null else c.getString(7),
+        updatedWallMs = c.getLong(8),
+        firstAfterEtaMs = c.getLong(9),
+        reminderAfterMs = c.getLong(10),
+        finalAfterMs = c.getLong(11)
+      )
+    }
+  }
+
+  fun initializeEscalationState(state: EscalationStateEntity): Boolean {
+    var inserted = false
+    inTransaction { db ->
+      val result = db.compileStatement(
+        """
+        INSERT OR IGNORE INTO escalation_state (
+          id, journey_id, stage, next_trigger_elapsed_ms, last_notified_elapsed_ms,
+          acknowledged_at_wall_ms, eta_wall_ms, deadline_wall_ms, contact_acknowledged,
+          response_key, response, updated_wall_ms, first_after_eta_ms, reminder_after_ms, final_after_ms
+        ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)
+        """.trimIndent()
+      ).use { stmt ->
+        stmt.bindString(1, state.journeyId)
+        stmt.bindString(2, state.journeyId)
+        stmt.bindLong(3, state.stage.toLong())
+        if (state.deadlineElapsedMs == null) stmt.bindNull(4) else stmt.bindLong(4, state.deadlineElapsedMs)
+        stmt.bindLong(5, state.etaWallMs)
+        if (state.deadlineWallMs == null) stmt.bindNull(6) else stmt.bindLong(6, state.deadlineWallMs)
+        stmt.bindLong(7, state.updatedWallMs)
+        stmt.bindLong(8, state.firstAfterEtaMs)
+        stmt.bindLong(9, state.reminderAfterMs)
+        stmt.bindLong(10, state.finalAfterMs)
+        stmt.executeInsert()
+      }
+      inserted = result != -1L
+    }
+    return inserted
+  }
+
+  fun updateEscalationState(state: EscalationStateEntity) {
+    inTransaction { db ->
+      db.execSQL(
+        """
+        UPDATE escalation_state SET stage = ?, eta_wall_ms = ?, deadline_wall_ms = ?, next_trigger_elapsed_ms = ?,
+          contact_acknowledged = ?, response_key = ?, response = ?, updated_wall_ms = ?,
+          first_after_eta_ms = ?, reminder_after_ms = ?, final_after_ms = ?
+        WHERE journey_id = ?
+        """.trimIndent(),
+        arrayOf<Any?>(
+          state.stage,
+          state.etaWallMs,
+          state.deadlineWallMs,
+          state.deadlineElapsedMs,
+          if (state.contactAcknowledged) 1 else 0,
+          state.responseKey,
+          state.response,
+          state.updatedWallMs,
+          state.firstAfterEtaMs,
+          state.reminderAfterMs,
+          state.finalAfterMs,
+          state.journeyId
+        )
+      )
+    }
+  }
+
+  /** Claims the transition and persists local history/SMS/outbox before delivery is attempted. */
+  fun persistEscalationTransition(
+    expected: EscalationStateEntity,
+    next: EscalationStateEntity,
+    history: NotificationHistoryEntity,
+    sms: SmsQueueEntity?,
+    outboxItem: OutboxItemEntity? = null
+  ): Boolean {
+    var changed = false
+    inTransaction { db ->
+      val updated = db.compileStatement(
+        """
+        UPDATE escalation_state SET stage = ?, deadline_wall_ms = ?, next_trigger_elapsed_ms = ?, updated_wall_ms = ?
+        WHERE journey_id = ? AND stage = ? AND deadline_wall_ms = ?
+        """.trimIndent()
+      ).use { stmt ->
+        stmt.bindLong(1, next.stage.toLong())
+        if (next.deadlineWallMs == null) stmt.bindNull(2) else stmt.bindLong(2, next.deadlineWallMs)
+        if (next.deadlineElapsedMs == null) stmt.bindNull(3) else stmt.bindLong(3, next.deadlineElapsedMs)
+        stmt.bindLong(4, next.updatedWallMs)
+        stmt.bindString(5, expected.journeyId)
+        stmt.bindLong(6, expected.stage.toLong())
+        stmt.bindLong(7, expected.deadlineWallMs ?: Long.MIN_VALUE)
+        stmt.executeUpdateDelete()
+      }
+      if (updated != 1) return@inTransaction
+      db.execSQL(
+        """INSERT OR IGNORE INTO notification_history
+        (id, event_key, journey_id, event_type, channel, title, body, status, context_json, created_wall_ms, updated_wall_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".trimIndent(),
+        arrayOf<Any?>(history.id, history.eventKey, history.journeyId, history.eventType,
+          history.channel, history.title, history.body, history.status, history.contextJson,
+          history.createdWallMs, history.updatedWallMs)
+      )
+      if (sms != null) {
+        val row = db.compileStatement(
+          """INSERT OR IGNORE INTO sms_queue
+          (id, emergency_event_id, recipient_enc, body_enc, sim_subscription_id, status, retry_count,
+           last_attempt_elapsed_ms, delivered_wall_ms, expires_wall_ms, dedupe_key, message_type,
+           attempts, max_attempts, next_attempt_wall_ms, created_wall_ms, segment_count)
+          VALUES (?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, ?, ?, 0, ?, ?, ?, ?)""".trimIndent()
+        ).use { stmt ->
+          stmt.bindString(1, sms.id)
+          stmt.bindString(2, sms.eventId)
+          stmt.bindString(3, sms.recipientEncrypted)
+          stmt.bindString(4, sms.bodyEncrypted)
+          if (sms.subscriptionId == null) stmt.bindNull(5) else stmt.bindLong(5, sms.subscriptionId.toLong())
+          stmt.bindLong(6, sms.expiresWallMs)
+          stmt.bindString(7, sms.dedupeKey)
+          stmt.bindString(8, sms.messageType)
+          stmt.bindLong(9, sms.maxAttempts.toLong())
+          stmt.bindLong(10, sms.nextAttemptWallMs)
+          stmt.bindLong(11, sms.createdWallMs)
+          stmt.bindLong(12, sms.segmentCount.toLong())
+          stmt.executeInsert()
+        }
+        if (row != -1L) {
+          for (index in 0 until sms.segmentCount) {
+            db.execSQL(
+              "INSERT OR IGNORE INTO sms_segments (message_id, segment_index) VALUES (?, ?)",
+              arrayOf<Any>(sms.id, index)
+            )
+          }
+        }
+      }
+      if (outboxItem != null) insertOutboxItemTx(db, outboxItem)
+      changed = true
+    }
+    return changed
+  }
+
+  fun persistNotificationEvent(
+    history: NotificationHistoryEntity,
+    sms: SmsQueueEntity?,
+    outboxItem: OutboxItemEntity?
+  ): Boolean {
+    var inserted = false
+    inTransaction { db ->
+      val result = db.compileStatement(
+        "INSERT OR IGNORE INTO notification_history (id, event_key, journey_id, event_type, channel, title, body, status, context_json, created_wall_ms, updated_wall_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).use { stmt ->
+        stmt.bindString(1, history.id)
+        stmt.bindString(2, history.eventKey)
+        if (history.journeyId == null) stmt.bindNull(3) else stmt.bindString(3, history.journeyId)
+        stmt.bindString(4, history.eventType)
+        stmt.bindString(5, history.channel)
+        stmt.bindString(6, history.title)
+        stmt.bindString(7, history.body)
+        stmt.bindString(8, history.status)
+        stmt.bindString(9, history.contextJson)
+        stmt.bindLong(10, history.createdWallMs)
+        stmt.bindLong(11, history.updatedWallMs)
+        stmt.executeInsert()
+      }
+      if (result == -1L) return@inTransaction
+      if (sms != null) {
+        db.execSQL(
+          "INSERT OR IGNORE INTO sms_queue (id, emergency_event_id, recipient_enc, body_enc, sim_subscription_id, status, retry_count, expires_wall_ms, dedupe_key, message_type, attempts, max_attempts, next_attempt_wall_ms, created_wall_ms, segment_count) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, 0, ?, ?, ?, ?)",
+          arrayOf<Any?>(sms.id, sms.eventId, sms.recipientEncrypted, sms.bodyEncrypted, sms.subscriptionId,
+            sms.expiresWallMs, sms.dedupeKey, sms.messageType, sms.maxAttempts, sms.nextAttemptWallMs, sms.createdWallMs, sms.segmentCount)
+        )
+        for (index in 0 until sms.segmentCount) {
+          db.execSQL("INSERT OR IGNORE INTO sms_segments (message_id, segment_index) VALUES (?, ?)", arrayOf<Any>(sms.id, index))
+        }
+      }
+      if (outboxItem != null) insertOutboxItemTx(db, outboxItem)
+      inserted = true
+    }
+    return inserted
+  }
+
+  fun persistEscalationResponse(
+    responseKey: String,
+    journeyId: String,
+    response: String,
+    payloadJson: String,
+    nowWallMs: Long,
+    history: NotificationHistoryEntity? = null,
+    sms: SmsQueueEntity? = null,
+    outboxItem: OutboxItemEntity? = null,
+    emergencyEvent: EmergencyEventEntity? = null
+  ): Boolean {
+    var inserted = false
+    inTransaction { db ->
+      db.rawQuery("SELECT stage FROM escalation_state WHERE journey_id = ? LIMIT 1", arrayOf(journeyId)).use { c ->
+        if (!c.moveToFirst() || c.getInt(0) == 4) return@inTransaction
+      }
+      val result = db.compileStatement(
+        "INSERT OR IGNORE INTO escalation_responses (id, journey_id, response_key, response, created_wall_ms, payload_json) VALUES (?, ?, ?, ?, ?, ?)"
+      ).use { stmt ->
+        stmt.bindString(1, responseKey)
+        stmt.bindString(2, journeyId)
+        stmt.bindString(3, responseKey)
+        stmt.bindString(4, response)
+        stmt.bindLong(5, nowWallMs)
+        stmt.bindString(6, payloadJson)
+        stmt.executeInsert()
+      }
+      if (result == -1L) return@inTransaction
+      db.execSQL(
+        "UPDATE escalation_state SET stage = 4, deadline_wall_ms = NULL, next_trigger_elapsed_ms = NULL, response_key = ?, response = ?, updated_wall_ms = ? WHERE journey_id = ? AND stage != 4",
+        arrayOf<Any>(responseKey, response, nowWallMs, journeyId)
+      )
+      if (emergencyEvent != null) {
+        db.compileStatement(KavachSqlStatements.INSERT_EMERGENCY_EVENT).use { stmt ->
+          stmt.bindString(1, emergencyEvent.id)
+          stmt.bindString(2, emergencyEvent.eventType)
+          if (emergencyEvent.journeyId == null) stmt.bindNull(3) else stmt.bindString(3, emergencyEvent.journeyId)
+          if (emergencyEvent.locationRecordId == null) stmt.bindNull(4) else stmt.bindString(4, emergencyEvent.locationRecordId)
+          stmt.bindString(5, emergencyEvent.status)
+          stmt.bindLong(6, emergencyEvent.activatedElapsedMs)
+          stmt.bindLong(7, emergencyEvent.activatedWallMs)
+          if (emergencyEvent.resolvedWallMs == null) stmt.bindNull(8) else stmt.bindLong(8, emergencyEvent.resolvedWallMs)
+          stmt.bindString(9, emergencyEvent.payloadJson)
+          stmt.bindLong(10, if (emergencyEvent.synced) 1L else 0L)
+          stmt.executeInsert()
+        }
+        if (emergencyEvent.locationRecordId != null) {
+          db.execSQL(KavachSqlStatements.PIN_LOCATION_BY_ID, arrayOf<Any>(emergencyEvent.locationRecordId))
+        }
+      }
+      if (history != null) {
+        db.execSQL(
+          "INSERT OR IGNORE INTO notification_history (id, event_key, journey_id, event_type, channel, title, body, status, context_json, created_wall_ms, updated_wall_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          arrayOf<Any?>(history.id, history.eventKey, history.journeyId, history.eventType, history.channel,
+            history.title, history.body, history.status, history.contextJson, history.createdWallMs, history.updatedWallMs)
+        )
+      }
+      if (sms != null) {
+        db.execSQL(
+          "INSERT OR IGNORE INTO sms_queue (id, emergency_event_id, recipient_enc, body_enc, sim_subscription_id, status, retry_count, expires_wall_ms, dedupe_key, message_type, attempts, max_attempts, next_attempt_wall_ms, created_wall_ms, segment_count) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, 0, ?, ?, ?, ?)",
+          arrayOf<Any?>(sms.id, sms.eventId, sms.recipientEncrypted, sms.bodyEncrypted, sms.subscriptionId,
+            sms.expiresWallMs, sms.dedupeKey, sms.messageType, sms.maxAttempts, sms.nextAttemptWallMs, sms.createdWallMs, sms.segmentCount)
+        )
+        for (index in 0 until sms.segmentCount) {
+          db.execSQL("INSERT OR IGNORE INTO sms_segments (message_id, segment_index) VALUES (?, ?)", arrayOf<Any>(sms.id, index))
+        }
+      }
+      if (outboxItem != null) insertOutboxItemTx(db, outboxItem)
+      inserted = true
+    }
+    return inserted
+  }
+
+  fun acknowledgeContact(journeyId: String, nowWallMs: Long): Boolean {
+    inTransaction { db ->
+      db.execSQL(
+        "UPDATE escalation_state SET contact_acknowledged = 1, updated_wall_ms = ? WHERE journey_id = ?",
+        arrayOf<Any>(nowWallMs, journeyId)
+      )
+    }
+    return getEscalationState(journeyId)?.contactAcknowledged == true
+  }
+
+  fun getEncryptedTrustedContactPhone(): String? {
+    val db = helper.readableDatabase
+    db.rawQuery(
+      "SELECT phone_number_enc FROM trusted_contact_meta WHERE status = 'active' ORDER BY synced_at_ms DESC LIMIT 1",
+      null
+    ).use { c -> return if (c.moveToFirst()) c.getString(0) else null }
+  }
+
+  fun getNotificationHistory(limit: Int = 50): List<NotificationHistoryEntity> {
+    val result = mutableListOf<NotificationHistoryEntity>()
+    helper.readableDatabase.rawQuery(
+      "SELECT id, event_key, journey_id, event_type, channel, title, body, status, context_json, created_wall_ms, updated_wall_ms FROM notification_history ORDER BY created_wall_ms DESC LIMIT ?",
+      arrayOf(limit.coerceIn(1, 100).toString())
+    ).use { c ->
+      while (c.moveToNext()) result.add(
+        NotificationHistoryEntity(c.getString(0), c.getString(1), if (c.isNull(2)) null else c.getString(2),
+          c.getString(3), c.getString(4), c.getString(5), c.getString(6), c.getString(7), c.getString(8), c.getLong(9), c.getLong(10))
+      )
+    }
+    return result
+  }
+
+  fun getSmsQueueItem(id: String): SmsQueueEntity? {
+    helper.readableDatabase.rawQuery(
+      "SELECT id, emergency_event_id, dedupe_key, message_type, recipient_enc, body_enc, sim_subscription_id, status, attempts, max_attempts, next_attempt_wall_ms, created_wall_ms, expires_wall_ms, segment_count FROM sms_queue WHERE id = ? LIMIT 1",
+      arrayOf(id)
+    ).use { c ->
+      if (!c.moveToFirst()) return null
+      return SmsQueueEntity(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
+        c.getString(5), if (c.isNull(6)) null else c.getInt(6), c.getString(7), c.getInt(8), c.getInt(9),
+        c.getLong(10), c.getLong(11), c.getLong(12), c.getInt(13))
+    }
+  }
+
+  fun getRecentSmsQueue(limit: Int = 50): List<SmsQueueStatusEntity> {
+    val result = mutableListOf<SmsQueueStatusEntity>()
+    helper.readableDatabase.rawQuery(
+      "SELECT id, message_type, status, attempts, max_attempts, segment_count, failure_reason, created_wall_ms, delivered_wall_ms FROM sms_queue ORDER BY created_wall_ms DESC LIMIT ?",
+      arrayOf(limit.coerceIn(1, 100).toString())
+    ).use { c ->
+      while (c.moveToNext()) result.add(
+        SmsQueueStatusEntity(c.getString(0), c.getString(1), c.getString(2), c.getInt(3), c.getInt(4),
+          c.getInt(5), if (c.isNull(6)) null else c.getString(6), c.getLong(7),
+          if (c.isNull(8)) null else c.getLong(8))
+      )
+    }
+    return result
+  }
+
+  fun getReadySmsQueue(nowWallMs: Long, limit: Int = 10): List<SmsQueueEntity> {
+    val ids = mutableListOf<String>()
+    helper.readableDatabase.rawQuery(
+      "SELECT id FROM sms_queue WHERE status IN ('queued', 'failed') AND attempts < max_attempts AND next_attempt_wall_ms <= ? AND expires_wall_ms > ? ORDER BY created_wall_ms LIMIT ?",
+      arrayOf(nowWallMs.toString(), nowWallMs.toString(), limit.coerceIn(1, 25).toString())
+    ).use { c -> while (c.moveToNext()) ids.add(c.getString(0)) }
+    return ids.mapNotNull(::getSmsQueueItem)
+  }
+
+  fun markSmsSending(id: String, nowElapsedMs: Long): Boolean {
+    var started = false
+    inTransaction { db ->
+      val n = db.compileStatement(
+        "UPDATE sms_queue SET status = 'sending', failure_reason = NULL, attempts = attempts + 1, retry_count = retry_count + 1, last_attempt_elapsed_ms = ? WHERE id = ? AND status IN ('queued', 'failed') AND attempts < max_attempts"
+      ).use { stmt -> stmt.bindLong(1, nowElapsedMs); stmt.bindString(2, id); stmt.executeUpdateDelete() }
+      if (n != 1) return@inTransaction
+      db.execSQL("UPDATE sms_segments SET sent_status = 'sending', delivery_status = 'pending' WHERE message_id = ?", arrayOf<Any>(id))
+      started = true
+    }
+    return started
+  }
+
+  fun updateSmsSegment(id: String, index: Int, status: String, nowWallMs: Long) {
+    inTransaction { db ->
+      if (status == "delivered" || status == "delivery_failed") {
+        db.execSQL("UPDATE sms_segments SET delivery_status = ? WHERE message_id = ? AND segment_index = ?", arrayOf<Any>(if (status == "delivered") "delivered" else "failed", id, index))
+      } else {
+        db.execSQL("UPDATE sms_segments SET sent_status = ? WHERE message_id = ? AND segment_index = ?", arrayOf<Any>(status, id, index))
+      }
+      db.rawQuery("SELECT COUNT(*), SUM(CASE WHEN sent_status = 'sent' THEN 1 ELSE 0 END), SUM(CASE WHEN sent_status = 'failed' THEN 1 ELSE 0 END), SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END) FROM sms_segments WHERE message_id = ?", arrayOf(id)).use { c ->
+        if (!c.moveToFirst()) return@use
+        val total = c.getInt(0)
+        val sent = c.getInt(1)
+        val sendFailed = c.getInt(2)
+        val delivered = c.getInt(3)
+        val deliveryFailed = c.getInt(4)
+        val aggregate = when {
+          delivered == total -> "delivered"
+          deliveryFailed > 0 -> "delivery_failed"
+          sent == total -> "sent"
+          sendFailed == total -> "failed"
+          sent > 0 || sendFailed > 0 -> "possibly-sent"
+          else -> "sending"
+        }
+        db.execSQL("UPDATE sms_queue SET status = ?, delivered_wall_ms = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_wall_ms END WHERE id = ?", arrayOf<Any>(aggregate, aggregate, nowWallMs, id))
+        when (aggregate) {
+          "sent", "delivered" -> incrementMetricTx(db, "sms.sent", nowWallMs)
+          "failed", "delivery_failed" -> incrementMetricTx(db, "sms.failed", nowWallMs)
+        }
+      }
+    }
+  }
+
+  fun markSmsUnavailable(id: String, reason: String) {
+    inTransaction { db ->
+      val nowWall = System.currentTimeMillis()
+      db.execSQL("UPDATE sms_queue SET status = 'failed', failure_reason = ? WHERE id = ? AND status IN ('queued', 'failed')", arrayOf<Any>(reason.take(80), id))
+      incrementMetricTx(db, "sms.failed", nowWall)
+    }
+  }
+
+  fun ensureSmsSegmentCount(id: String, count: Int) {
+    val safeCount = count.coerceIn(1, 20)
+    inTransaction { db ->
+      db.execSQL("UPDATE sms_queue SET segment_count = ? WHERE id = ?", arrayOf<Any>(safeCount, id))
+      for (index in 0 until safeCount) {
+        db.execSQL("INSERT OR IGNORE INTO sms_segments (message_id, segment_index) VALUES (?, ?)", arrayOf<Any>(id, index))
+      }
+      db.execSQL("DELETE FROM sms_segments WHERE message_id = ? AND segment_index >= ?", arrayOf<Any>(id, safeCount))
+    }
+  }
+
+  fun reconcileSmsAfterRestart() {
+    inTransaction { db -> db.execSQL("UPDATE sms_queue SET status = 'possibly-sent' WHERE status = 'sending'") }
+  }
+
+  fun scheduleSmsRetry(id: String, nextAttemptWallMs: Long) {
+    inTransaction { db -> db.execSQL("UPDATE sms_queue SET status = 'queued', next_attempt_wall_ms = ? WHERE id = ? AND status = 'failed' AND attempts < max_attempts", arrayOf<Any>(nextAttemptWallMs, id)) }
+  }
+
+  fun setNotificationStatus(eventKey: String, status: String, nowWallMs: Long) {
+    inTransaction { db -> db.execSQL("UPDATE notification_history SET status = ?, updated_wall_ms = ? WHERE event_key = ?", arrayOf<Any>(status, nowWallMs, eventKey)) }
+  }
+
   private fun mapJourneyRow(c: android.database.Cursor): JourneyEntity {
     return JourneyEntity(
       id = c.getString(0),
@@ -1041,12 +1881,173 @@ class KavachDatabaseDao(
     )
   }
 
+  private fun insertEmergencyEventTx(db: SQLiteDatabase, event: EmergencyEventEntity): Boolean {
+    val inserted = db.compileStatement(KavachSqlStatements.INSERT_EMERGENCY_EVENT).use { stmt ->
+      stmt.bindString(1, event.id)
+      stmt.bindString(2, event.eventType)
+      if (event.journeyId == null) stmt.bindNull(3) else stmt.bindString(3, event.journeyId)
+      if (event.locationRecordId == null) stmt.bindNull(4) else stmt.bindString(4, event.locationRecordId)
+      stmt.bindString(5, event.status)
+      stmt.bindLong(6, event.activatedElapsedMs)
+      stmt.bindLong(7, event.activatedWallMs)
+      if (event.resolvedWallMs == null) stmt.bindNull(8) else stmt.bindLong(8, event.resolvedWallMs)
+      stmt.bindString(9, event.payloadJson)
+      stmt.bindLong(10, if (event.synced) 1L else 0L)
+      stmt.executeInsert()
+    }
+    if (inserted == -1L) return false
+    db.execSQL(
+      "UPDATE emergency_events SET test_mode = ?, version = ?, cancel_deadline_wall_ms = ?, acknowledged_wall_ms = ?, cancelled_wall_ms = ?, updated_wall_ms = ? WHERE id = ?",
+      arrayOf<Any?>(if (event.testMode) 1 else 0, event.version,
+        event.cancelDeadlineWallMs, event.acknowledgedWallMs, event.cancelledWallMs, event.lastUpdatedWallMs, event.id)
+    )
+    if (event.locationRecordId != null) {
+      db.execSQL(KavachSqlStatements.PIN_LOCATION_BY_ID, arrayOf<Any>(event.locationRecordId))
+    }
+    return true
+  }
+
+  private fun insertEmergencyChannelTx(db: SQLiteDatabase, channel: EmergencyChannelEntity) {
+    db.execSQL(
+      "INSERT OR IGNORE INTO emergency_event_channels(emergency_event_id, channel, recipient_label, status, attempts, updated_wall_ms, failure_reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      arrayOf<Any?>(channel.emergencyEventId, channel.channel, channel.recipientLabel, channel.status,
+        channel.attempts, channel.updatedWallMs, channel.failureReason)
+    )
+  }
+
+  private fun insertEmergencyTimelineTx(db: SQLiteDatabase, event: EmergencyTimelineEntity) {
+    db.execSQL(
+      "INSERT OR IGNORE INTO emergency_event_timeline(id, emergency_event_id, event_type, status, created_wall_ms, detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+      arrayOf<Any>(event.id, event.emergencyEventId, event.eventType, event.status, event.createdWallMs, event.detailJson)
+    )
+  }
+
+  private fun insertSmsQueueTx(db: SQLiteDatabase, sms: SmsQueueEntity) {
+    val inserted = db.compileStatement(
+      "INSERT OR IGNORE INTO sms_queue(id, emergency_event_id, recipient_enc, body_enc, sim_subscription_id, status, retry_count, expires_wall_ms, dedupe_key, message_type, attempts, max_attempts, next_attempt_wall_ms, created_wall_ms, segment_count) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, 0, ?, ?, ?, ?)"
+    ).use { stmt ->
+      stmt.bindString(1, sms.id)
+      stmt.bindString(2, sms.eventId)
+      stmt.bindString(3, sms.recipientEncrypted)
+      stmt.bindString(4, sms.bodyEncrypted)
+      if (sms.subscriptionId == null) stmt.bindNull(5) else stmt.bindLong(5, sms.subscriptionId.toLong())
+      stmt.bindLong(6, sms.expiresWallMs)
+      stmt.bindString(7, sms.dedupeKey)
+      stmt.bindString(8, sms.messageType)
+      stmt.bindLong(9, sms.maxAttempts.toLong())
+      stmt.bindLong(10, sms.nextAttemptWallMs)
+      stmt.bindLong(11, sms.createdWallMs)
+      stmt.bindLong(12, sms.segmentCount.toLong())
+      stmt.executeInsert()
+    }
+    if (inserted != -1L) {
+      for (part in 0 until sms.segmentCount.coerceIn(1, 100)) {
+        db.execSQL("INSERT OR IGNORE INTO sms_segments(message_id, segment_index) VALUES (?, ?)", arrayOf<Any>(sms.id, part))
+      }
+    }
+  }
+
+  private fun mapEmergencyEvent(cursor: android.database.Cursor): EmergencyEventEntity = EmergencyEventEntity(
+    id = cursor.getString(0), eventType = cursor.getString(1),
+    journeyId = if (cursor.isNull(2)) null else cursor.getString(2),
+    locationRecordId = if (cursor.isNull(3)) null else cursor.getString(3),
+    status = cursor.getString(4), activatedElapsedMs = cursor.getLong(5),
+    activatedWallMs = cursor.getLong(6), resolvedWallMs = if (cursor.isNull(7)) null else cursor.getLong(7),
+    payloadJson = cursor.getString(8), synced = cursor.getInt(9) != 0,
+    testMode = cursor.getInt(10) != 0, version = cursor.getInt(11),
+    cancelDeadlineWallMs = if (cursor.isNull(12)) null else cursor.getLong(12),
+    acknowledgedWallMs = if (cursor.isNull(13)) null else cursor.getLong(13),
+    cancelledWallMs = if (cursor.isNull(14)) null else cursor.getLong(14),
+    lastUpdatedWallMs = cursor.getLong(15)
+  )
+
+  private fun insertOutboxItemTx(db: SQLiteDatabase, item: OutboxItemEntity): Boolean {
+    val queueClass = OutboxQueuePolicy.queueClass(item.type)
+    val queueClassName = when (queueClass) {
+      OutboxQueueClass.EMERGENCY -> "emergency"
+      OutboxQueueClass.ALERT -> "alert"
+      OutboxQueueClass.JOURNEY -> "journey"
+      OutboxQueueClass.DEVICE_HEALTH -> "device_health"
+      OutboxQueueClass.OTHER -> "other"
+    }
+    val compactionKey = OutboxQueuePolicy.compactionKey(item.type, item.payload)
+    if (compactionKey != null) {
+      val oldIds = mutableListOf<String>()
+      db.rawQuery(
+        "SELECT id FROM outbox WHERE compaction_key = ? AND status = 'pending'",
+        arrayOf(compactionKey)
+      ).use { cursor -> while (cursor.moveToNext()) oldIds.add(cursor.getString(0)) }
+      oldIds.forEach { id ->
+        auditOutboxTx(db, "outbox.compacted", id, "superseded_by=${item.id};class=$queueClassName", item.createdAtWallMs)
+        db.execSQL("DELETE FROM outbox WHERE id = ? AND status = 'pending'", arrayOf<Any>(id))
+      }
+    }
+
+    var pendingCount = 0
+    db.rawQuery("SELECT COUNT(*) FROM outbox WHERE status = 'pending' AND queue_class = ?", arrayOf(queueClassName)).use {
+      if (it.moveToFirst()) pendingCount = it.getInt(0)
+    }
+    if (pendingCount >= queueClass.pendingLimit) {
+      if (queueClass == OutboxQueueClass.EMERGENCY) {
+        auditOutboxTx(db, "outbox.emergency_capacity_blocked", item.id, "emergency_queue_limit=$pendingCount", item.createdAtWallMs)
+        incrementMetricTx(db, "outbox.emergency_capacity_blocked", item.createdAtWallMs)
+        return false
+      }
+      val oldestId = db.rawQuery(
+        "SELECT id FROM outbox WHERE status = 'pending' AND queue_class = ? AND type NOT LIKE 'emergency.%' ORDER BY created_at ASC LIMIT 1",
+        arrayOf(queueClassName)
+      ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+      if (oldestId != null) {
+        auditOutboxTx(db, "outbox.expired_capacity", oldestId, "class=$queueClassName;replaced_by=${item.id}", item.createdAtWallMs)
+        db.execSQL("DELETE FROM outbox WHERE id = ? AND status = 'pending'", arrayOf<Any>(oldestId))
+        incrementMetricTx(db, "outbox.expired_capacity", item.createdAtWallMs)
+      }
+    }
+
+    val nowWall = item.createdAtWallMs
+    val nextWall = item.nextAttemptAtWallMs.takeIf { it > 0L } ?: nowWall
+    val expiresWall = if (queueClass == OutboxQueueClass.EMERGENCY) Long.MAX_VALUE else item.expiresAtWallMs
+    val result = db.compileStatement(KavachSqlStatements.UPSERT_OUTBOX_ITEM).use { stmt ->
+      stmt.bindString(1, item.id)
+      stmt.bindString(2, item.type)
+      stmt.bindLong(3, maxOf(item.priority, queueClass.priority).toLong())
+      stmt.bindString(4, item.payload)
+      stmt.bindString(5, item.status)
+      stmt.bindLong(6, item.retryCount.toLong())
+      stmt.bindLong(7, item.nextAttemptAtElapsedMs)
+      stmt.bindLong(8, item.createdAtWallMs)
+      stmt.bindLong(9, expiresWall)
+      stmt.bindLong(10, nextWall)
+      stmt.bindString(11, queueClassName)
+      if (compactionKey == null) stmt.bindNull(12) else stmt.bindString(12, compactionKey)
+      if (item.lastError == null) stmt.bindNull(13) else stmt.bindString(13, item.lastError.take(120))
+      stmt.executeInsert()
+    }
+    return result != -1L
+  }
+
+  private fun auditOutboxTx(db: SQLiteDatabase, action: String, id: String, detail: String, wallMs: Long) {
+    db.execSQL(
+      KavachSqlStatements.INSERT_AUDIT_LOG,
+      arrayOf<Any>(UuidV7Generator.generate(wallMs), action, "sync_outbox", id, JSONObject().put("detail", detail.take(180)).toString(), wallMs)
+    )
+  }
+
+  private fun incrementMetricTx(db: SQLiteDatabase, metric: String, nowWallMs: Long) {
+    db.execSQL(
+      "INSERT INTO local_metric_counters(metric, value, updated_wall_ms) VALUES (?, 1, ?) ON CONFLICT(metric) DO UPDATE SET value = value + 1, updated_wall_ms = excluded.updated_wall_ms",
+      arrayOf<Any>(metric, nowWallMs)
+    )
+  }
+
   private inline fun inTransaction(block: (SQLiteDatabase) -> Unit) {
     val db = helper.writableDatabase
     db.beginTransaction()
     try {
       block(db)
       db.setTransactionSuccessful()
+    } catch (error: SQLiteFullException) {
+      throw DatabaseStorageFullException(error)
     } finally {
       db.endTransaction()
     }

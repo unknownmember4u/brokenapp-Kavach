@@ -7,12 +7,166 @@ export const uuidV7Schema = z.string().refine(isValidUuidV7, {
 
 export const uuidSchema = z.uuid();
 
+export const webPushSubscriptionSchema = z.object({
+  endpoint: z.url().max(4096),
+  keys: z.object({ p256dh: z.string().min(20).max(256), auth: z.string().min(8).max(128) })
+});
+export const webPushSubscriptionDeleteSchema = z.object({ endpoint: z.url().max(4096) });
+export const webPushPublicKeySchema = z.object({ publicKey: z.string().nullable() });
+export const notificationEventCreateSchema = z.object({
+  id: uuidSchema,
+  eventKey: z.string().min(1).max(160),
+  journeyId: uuidSchema.nullable(),
+  eventType: z.enum([
+    "first_notification",
+    "reminder",
+    "final_escalation",
+    "need_assistance",
+    "sos_activated",
+    "journey_started",
+    "journey_completed",
+    "location_unavailable",
+    "battery_critical"
+  ]),
+  title: z.string().min(1).max(160),
+  body: z.string().min(1).max(4_000),
+  context: z.record(z.string(), z.unknown()),
+  createdAt: z.number().int().positive()
+});
+export const notificationAcknowledgeSchema = z.object({
+  subjectUserId: uuidSchema,
+  journeyId: uuidSchema
+});
+export const notificationHistoryQuerySchema = z.object({
+  subjectUserId: uuidSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+export const notificationAcknowledgementQuerySchema = z.object({ journeyId: uuidSchema });
+export const notificationEventCreateResponseSchema = z.object({
+  id: uuidSchema,
+  eventKey: z.string(),
+  status: z.enum(["queued", "sending", "sent", "delivered", "failed", "acknowledged"]),
+  duplicate: z.boolean()
+});
+export const notificationHistoryItemSchema = z.object({
+  id: uuidSchema,
+  eventKey: z.string(),
+  primaryUserId: uuidSchema,
+  contactUserId: uuidSchema.nullable(),
+  journeyId: uuidSchema.nullable(),
+  eventType: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  status: z.enum(["queued", "sending", "sent", "delivered", "failed", "acknowledged"]),
+  attempts: z.number().int().nonnegative(),
+  nextAttemptAt: z.iso.datetime({ offset: true }),
+  lastAttemptAt: z.iso.datetime({ offset: true }).nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  acknowledgedAt: z.iso.datetime({ offset: true }).nullable(),
+  failureReason: z.string().nullable(),
+  createdAt: z.iso.datetime({ offset: true })
+});
+export const notificationHistoryResponseSchema = z.object({
+  notifications: z.array(notificationHistoryItemSchema)
+});
+export const notificationAcknowledgementResponseSchema = z.object({ acknowledged: z.boolean() });
+export const notificationAcknowledgedResponseSchema = z.object({
+  ok: z.literal(true),
+  safetyStatusChanged: z.literal(false)
+});
+export const webPushSubscriptionResponseSchema = z.object({ ok: z.literal(true) });
+
+export const emergencyLifecycleStatusSchema = z.enum([
+  "active",
+  "acknowledged",
+  "cancelled",
+  "resolved"
+]);
+export const emergencyChannelStatusSchema = z.enum([
+  "created",
+  "queued",
+  "sending",
+  "sent",
+  "delivered",
+  "failed",
+  "acknowledged"
+]);
+export const emergencyChannelSchema = z.object({
+  id: uuidSchema,
+  channel: z.enum(["sms", "web_push", "sse"]),
+  recipient: z.string().max(320),
+  status: emergencyChannelStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  updatedAt: z.iso.datetime({ offset: true }),
+  failureReason: z.string().max(160).nullable()
+});
+export const emergencyTimelineEntrySchema = z.object({
+  id: uuidSchema,
+  type: z.string().min(1).max(80),
+  actorUserId: uuidSchema.nullable(),
+  status: z.union([emergencyLifecycleStatusSchema, emergencyChannelStatusSchema]),
+  createdAt: z.iso.datetime({ offset: true }),
+  detail: z.record(z.string(), z.unknown())
+});
+export const emergencyEventSchema = z.object({
+  id: uuidV7Schema,
+  userId: uuidSchema,
+  deviceId: uuidSchema,
+  journeyId: uuidSchema.nullable(),
+  eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
+  status: emergencyLifecycleStatusSchema,
+  testMode: z.boolean(),
+  version: z.number().int().positive(),
+  payload: z.record(z.string(), z.unknown()),
+  channels: z.array(emergencyChannelSchema),
+  timeline: z.array(emergencyTimelineEntrySchema),
+  activatedAt: z.iso.datetime({ offset: true }),
+  acknowledgedAt: z.iso.datetime({ offset: true }).nullable(),
+  cancelledAt: z.iso.datetime({ offset: true }).nullable(),
+  resolvedAt: z.iso.datetime({ offset: true }).nullable(),
+  updatedAt: z.iso.datetime({ offset: true })
+});
+export const emergencyEventCreateSchema = z.object({
+  id: uuidV7Schema,
+  deviceId: uuidSchema,
+  journeyId: uuidSchema.nullable().optional(),
+  eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
+  testMode: z.boolean().default(false),
+  activatedAt: z.iso.datetime({ offset: true }),
+  payload: z.record(z.string(), z.unknown()).default({})
+});
+export const emergencyEventCreateResponseSchema = z.object({
+  event: emergencyEventSchema,
+  duplicate: z.boolean()
+});
+export const emergencyHistoryQuerySchema = z.object({
+  subjectUserId: uuidSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+export const emergencyHistoryResponseSchema = z.object({ events: z.array(emergencyEventSchema) });
+export const emergencyEventIdParamsSchema = z.object({ id: uuidV7Schema });
+export const emergencyActionResponseSchema = z.object({ event: emergencyEventSchema });
+export const emergencyChannelUpdateSchema = z.object({
+  channel: z.enum(["sms", "web_push", "sse"]),
+  recipient: z.string().min(1).max(320),
+  status: emergencyChannelStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  updatedAt: z.iso.datetime({ offset: true }),
+  failureReason: z.string().max(160).nullable().optional()
+});
+
 export const isoTimestampSchema = z.iso.datetime({ offset: true });
 
 export const latitudeSchema = z.number().finite().min(-90).max(90);
 export const longitudeSchema = z.number().finite().min(-180).max(180);
 
-export const networkStatusSchema = z.enum(["online_wifi", "online_cellular", "offline", "unknown"]);
+export const networkStatusSchema = z.enum([
+  "online_wifi",
+  "online_cellular",
+  "offline",
+  "captive_portal",
+  "online_backend_unreachable",
+  "unknown"
+]);
 
 export const apiErrorCodeSchema = z.enum([
   "UNAUTHORIZED",
@@ -291,7 +445,8 @@ export const savedDestinationCreateSchema = z.object({
   geofenceRadiusM: z.number().int().min(25).max(1000).default(150),
   preferredRouteMode: routeModeSchema.default("driving"),
   category: destinationCategorySchema.default("custom"),
-  isDefault: z.boolean().default(false)
+  isDefault: z.boolean().default(false),
+  version: z.number().int().min(1).optional()
 });
 
 export const savedDestinationSchema = z.object({
@@ -305,8 +460,34 @@ export const savedDestinationSchema = z.object({
   preferredRouteMode: routeModeSchema,
   category: destinationCategorySchema,
   isDefault: z.boolean(),
+  version: z.number().int().min(1).optional(),
+  deletedAt: isoTimestampSchema.nullable().optional(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema
+});
+
+export const userSettingsUpsertSchema = z.object({
+  preferredRouteMode: routeModeSchema.default("driving"),
+  defaultGeofenceRadiusM: z.number().int().min(25).max(1000).default(150),
+  missingHeartbeatThresholdMs: z.number().int().min(30_000).max(3_600_000).default(180_000),
+  lowLightMap: z.boolean().default(false),
+  version: z.number().int().min(1),
+  updatedSeq: z.number().int().min(0).default(0)
+});
+
+export const userSettingsResponseSchema = userSettingsUpsertSchema.extend({
+  userId: uuidSchema,
+  updatedAt: isoTimestampSchema
+});
+
+export const heartbeatStatusResponseSchema = z.object({
+  subjectUserId: uuidSchema,
+  activeSharing: z.boolean(),
+  lastHeartbeatAt: isoTimestampSchema.nullable(),
+  elapsedSinceHeartbeatMs: z.number().int().nonnegative().nullable(),
+  thresholdMs: z.number().int().positive(),
+  overdue: z.boolean(),
+  statusNote: z.string()
 });
 
 export const savedDestinationListResponseSchema = z.object({
@@ -441,30 +622,9 @@ export const routingProviderStatusSchema = z.object({
     .optional()
 });
 
-export const emergencyEventCreateSchema = z.object({
-  id: uuidV7Schema,
-  deviceId: uuidSchema,
-  journeyId: uuidV7Schema.nullable().default(null),
-  eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
-  locationRecordId: uuidV7Schema.nullable().default(null),
-  activatedAt: isoTimestampSchema
-});
-
-export const emergencyEventResponseSchema = z.object({
-  id: uuidV7Schema,
-  userId: uuidSchema,
-  deviceId: uuidSchema,
-  journeyId: uuidV7Schema.nullable(),
-  eventType: z.enum(["sos", "delay_escalation", "battery_critical", "sensor_unavailable"]),
-  locationRecordId: uuidV7Schema.nullable(),
-  status: z.enum(["active", "acknowledged", "cancelled", "resolved"]),
-  activatedAt: isoTimestampSchema,
-  acknowledgedAt: isoTimestampSchema.nullable(),
-  resolvedAt: isoTimestampSchema.nullable()
-});
+export const emergencyEventResponseSchema = emergencyEventSchema;
 
 export const emergencyResolveSchema = z.object({
-  resolution: z.enum(["cancelled", "resolved"]),
   reason: z.string().trim().max(240).optional()
 });
 

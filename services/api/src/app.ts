@@ -13,6 +13,7 @@ import {
 } from "@kavach/auth";
 import { ContactsService } from "@kavach/contacts";
 import { DeviceService, type DeviceApprovalVerifier } from "@kavach/devices";
+import { EmergencyService } from "@kavach/emergency";
 import { DeviceHealthService } from "@kavach/health";
 import { DestinationService, JourneyService } from "@kavach/journeys";
 import { LocationService } from "@kavach/location";
@@ -31,16 +32,24 @@ import type { Redis } from "ioredis";
 import { Pool } from "pg";
 import { ZodError } from "zod";
 import { parseEnv } from "./env.js";
+import { HeartbeatMonitorService } from "./health/heartbeat-monitor.js";
 import { registerAuditRoutes } from "./routes/audit.js";
 import { createAuthenticateHook } from "./routes/auth-guard.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerContactRoutes } from "./routes/contacts.js";
 import { registerDestinationRoutes } from "./routes/destinations.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
+import { registerEmergencyRoutes } from "./routes/emergency.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerJourneyRoutes } from "./routes/journeys.js";
 import { registerLocationRoutes } from "./routes/locations.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
+import {
+  NotificationDeliveryService,
+  type WebPushConfig
+} from "./notifications/notification-service.js";
 import { registerRoutingRoutes } from "./routes/routing.js";
+import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerStreamRoutes } from "./routes/stream.js";
 import { registerTileRoutes } from "./routes/tiles.js";
 import { registerUserRoutes } from "./routes/users.js";
@@ -69,6 +78,7 @@ export interface BuildAppOptions {
   approvalVerifier?: DeviceApprovalVerifier;
   routingProvider?: RoutingProvider;
   geocodingProvider?: NominatimGeocodingProvider;
+  webPushConfig?: WebPushConfig;
 }
 
 export interface KavachRuntimeContext {
@@ -79,13 +89,16 @@ export interface KavachRuntimeContext {
   contactsService: ContactsService;
   locationService: LocationService;
   healthService: DeviceHealthService;
+  heartbeatMonitor: HeartbeatMonitorService;
   journeyService: JourneyService;
+  emergencyService: EmergencyService;
   destinationService: DestinationService;
   routingProvider: RoutingProvider;
   geocodingProvider: NominatimGeocodingProvider;
   auditService: AuditService;
   authGuard: AuthorizationGuard;
   sseHub: SseHub;
+  notificationDelivery: NotificationDeliveryService;
 }
 
 declare module "fastify" {
@@ -249,6 +262,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const auditService = new AuditService(repositories.auditRepo);
   const authGuard = new AuthorizationGuard(repositories.relationshipLookup, auditService);
   const sseHub = new SseHub(authGuard);
+  const notificationDelivery = new NotificationDeliveryService(
+    repositories.notificationRepo,
+    repositories.contactsRepo,
+    sseHub,
+    options.webPushConfig ?? {
+      publicKey: env.WEB_PUSH_VAPID_PUBLIC_KEY,
+      privateKey: env.WEB_PUSH_VAPID_PRIVATE_KEY,
+      subject: env.WEB_PUSH_VAPID_SUBJECT
+    }
+  );
+  const notificationRetryTimer = setInterval(() => {
+    void notificationDelivery.retryDue().catch((error: unknown) => {
+      app.log.error({ err: error }, "Notification retry pass failed");
+    });
+  }, 15_000);
+  notificationRetryTimer.unref();
 
   const sessionRevocationHook = {
     async onSessionsRevoked(event: {
@@ -332,6 +361,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   );
 
+  const heartbeatMonitor = new HeartbeatMonitorService(
+    repositories.heartbeatMonitorRepo,
+    repositories.userSettingsRepo,
+    authGuard,
+    repositories.subjectResolver,
+    notificationDelivery
+  );
+  const heartbeatMonitorTimer = setInterval(() => {
+    void heartbeatMonitor.checkDueAlerts().catch((error: unknown) => {
+      app.log.error({ err: error }, "Heartbeat monitor pass failed");
+    });
+  }, 30_000);
+  heartbeatMonitorTimer.unref();
+
   const journeyService = new JourneyService(
     repositories.journeyRepo,
     authGuard,
@@ -344,6 +387,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         }
       }
     }
+  );
+
+  const emergencyService = new EmergencyService(
+    repositories.emergencyRepo,
+    authGuard,
+    repositories.deviceLookup
   );
 
   const destinationService = new DestinationService(repositories.destinationRepo);
@@ -384,13 +433,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     contactsService,
     locationService,
     healthService,
+    heartbeatMonitor,
     journeyService,
+    emergencyService,
     destinationService,
     routingProvider,
     geocodingProvider,
     auditService,
     authGuard,
-    sseHub
+    sseHub,
+    notificationDelivery
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -475,7 +527,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   const authenticate = createAuthenticateHook(authService);
-  registerHealthRoutes(app, healthService, authenticate);
+  registerHealthRoutes(app, healthService, heartbeatMonitor, authenticate);
+  registerSettingsRoutes(
+    app,
+    repositories.userSettingsRepo,
+    auditService,
+    repositories.idempotencyRepo,
+    authenticate
+  );
   registerAuthRoutes(app, authService, authenticate, authRateLimitMax);
   registerUserRoutes(app, authService, authenticate);
   registerDeviceRoutes(app, deviceService, authenticate);
@@ -488,8 +547,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     authenticate
   );
   registerJourneyRoutes(app, journeyService, repositories.idempotencyRepo, authenticate);
+  registerEmergencyRoutes(app, emergencyService, repositories.idempotencyRepo, authenticate);
   registerRoutingRoutes(app, routingProvider, authenticate);
   registerLocationRoutes(app, locationService, authenticate);
+  registerNotificationRoutes(
+    app,
+    repositories.notificationRepo,
+    notificationDelivery,
+    authenticate
+  );
   registerAuditRoutes(app, auditService, authenticate);
   registerTileRoutes(app, authenticate, {
     tilesDir: options.tilesDir ?? env.TILES_DIR,
@@ -499,6 +565,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   registerStreamRoutes(app, authGuard, repositories.subjectResolver, sseHub, authenticate);
 
   app.addHook("onClose", async () => {
+    clearInterval(notificationRetryTimer);
+    clearInterval(heartbeatMonitorTimer);
     sseHub.closeAll();
     await repositories.close();
   });

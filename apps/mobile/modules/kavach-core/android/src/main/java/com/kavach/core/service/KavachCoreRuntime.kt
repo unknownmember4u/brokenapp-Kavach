@@ -22,6 +22,8 @@ import com.kavach.core.location.LocationQualityPipeline
 import com.kavach.core.location.LocationQualityState
 import com.kavach.core.location.ProcessedLocation
 import com.kavach.core.location.SchedulerMode
+import com.kavach.core.notification.EscalationManager
+import com.kavach.core.notification.SafetyNotifications
 import com.kavach.core.routing.OfflineDistanceRoutingProvider
 import com.kavach.core.sync.DaoSyncOutboxStore
 import com.kavach.core.sync.HttpSyncTransport
@@ -39,7 +41,8 @@ data class CoreRuntimeStateSnapshot(
   val health: DeviceHealthState,
   val recentRecoveryEvents: List<com.kavach.core.db.RecoveryEventEntity>,
   val activeJourney: JourneyEntity? = null,
-  val activeJourneyProgress: JourneyProgressEntity? = null
+  val activeJourneyProgress: JourneyProgressEntity? = null,
+  val activeEmergency: com.kavach.core.db.EmergencyEventSnapshot? = null
 )
 
 /**
@@ -100,6 +103,9 @@ class KavachCoreRuntime private constructor(
   val journeyMonitor = JourneyMonitor(dao, routingCoordinator = routingCoordinator)
   val journeyRecoveryManager = JourneyRecoveryManager(dao, journeyMonitor)
   val geofenceHelper = JourneyGeofenceHelper(appContext)
+  val safetyNotifications = SafetyNotifications(appContext)
+  val escalationManager = EscalationManager(appContext, dao, safetyNotifications)
+  val sosManager = com.kavach.core.notification.SosManager(appContext, dao)
 
   private val serviceRunning = AtomicBoolean(false)
   private val listeners = CopyOnWriteArraySet<(CoreRuntimeStateSnapshot) -> Unit>()
@@ -152,6 +158,7 @@ class KavachCoreRuntime private constructor(
     )
     val activeJourney = dao.getActiveJourney()
     val activeProgress = activeJourney?.let { dao.getJourneyProgress(it.id) }
+    val activeEmergency = dao.getActiveEmergency()
     return CoreRuntimeStateSnapshot(
       sharingEnabled = sharing,
       serviceRunning = running,
@@ -162,7 +169,8 @@ class KavachCoreRuntime private constructor(
       health = health,
       recentRecoveryEvents = dao.getRecentRecoveryEvents(10),
       activeJourney = activeJourney,
-      activeJourneyProgress = activeProgress
+      activeJourneyProgress = activeProgress,
+      activeEmergency = activeEmergency
     )
   }
 

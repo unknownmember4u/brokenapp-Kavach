@@ -27,6 +27,7 @@ export default defineConfig({
         ]
       },
       workbox: {
+        importScripts: ["push-sw.js"],
         cleanupOutdatedCaches: true,
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [

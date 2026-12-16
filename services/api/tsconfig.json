@@ -18,7 +18,8 @@
     { "path": "../../internal/health" },
     { "path": "../../internal/journeys" },
     { "path": "../../internal/location" },
-    { "path": "../../internal/routing" }
+    { "path": "../../internal/routing" },
+    { "path": "../../internal/synchronization" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "dist"]

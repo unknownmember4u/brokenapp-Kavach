@@ -69,6 +69,47 @@ export async function requestBackgroundLocationPermission(): Promise<PermissionS
   };
 }
 
+export async function requestSmsAndSimPermissions(): Promise<PermissionStepResult> {
+  if (Platform.OS !== "android") {
+    return { granted: false, status: "unsupported", guidance: "Android-only permission" };
+  }
+  const rationale = {
+    title: "SMS fallback for KAVACH",
+    message:
+      "Allow SMS only if you want KAVACH to send consent-based journey updates to your configured trusted contact.",
+    buttonPositive: "Allow",
+    buttonNegative: "Not Now"
+  };
+  const smsResult = await PermissionsAndroid.request(
+    PermissionsAndroid.PERMISSIONS.SEND_SMS,
+    rationale
+  );
+  const phoneStatePermission = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+  const phoneStateResult = phoneStatePermission
+    ? await PermissionsAndroid.request(phoneStatePermission, {
+        ...rationale,
+        title: "SIM selection for KAVACH",
+        message:
+          "Allow SIM status access so KAVACH can select the configured SIM on dual-SIM devices. KAVACH does not read call history or messages."
+      })
+    : PermissionsAndroid.RESULTS.GRANTED;
+  const smsGranted = smsResult === PermissionsAndroid.RESULTS.GRANTED;
+  const phoneStateGranted = phoneStateResult === PermissionsAndroid.RESULTS.GRANTED;
+  return {
+    granted: smsGranted,
+    status: smsGranted
+      ? phoneStateGranted
+        ? "granted"
+        : "sms_granted_sim_status_limited"
+      : "denied",
+    guidance: smsGranted
+      ? phoneStateGranted
+        ? "SMS permission granted. Carrier send and delivery reports remain subject to SIM/network support."
+        : "SMS permission granted, but dual-SIM discovery is limited. Select a SIM in system settings or retry permission."
+      : "SMS permission denied. Messages remain queued and KAVACH will not claim they were sent."
+  };
+}
+
 export async function requestNotificationPermission(): Promise<PermissionStepResult> {
   if (Platform.OS !== "android") {
     return { granted: false, status: "unsupported", guidance: "Android-only permission" };

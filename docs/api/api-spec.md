@@ -64,12 +64,27 @@
 - `POST /api/v1/routing/recalculate` — Recalculate ETA on meaningful movement/route deviation.
 - `GET /api/v1/routing/providers/status` — Honest availability status of configured routing provider.
 
-### Emergency
+### Emergency (Phase 7)
 
-- `POST /api/v1/emergency/events` — Idempotent emergency event creation (`sos`, `delay_escalation`, `battery_critical`, `sensor_unavailable`), triggering SSE + Web Push notifications.
-- `GET /api/v1/emergency/events` — List emergency events within retention (`assertTrustedContactAccess` required).
-- `POST /api/v1/emergency/events/:id/acknowledge` — Trusted contact acknowledges emergency alert.
-- `POST /api/v1/emergency/events/:id/resolve` — Primary user cancels accidental SOS or resolves active emergency; propagates cancellation to dashboard.
+- `POST /api/v1/emergency/events` — Idempotent event creation (`sos`, `delay_escalation`, `battery_critical`, `sensor_unavailable`) keyed by a client UUIDv7 and optional `Idempotency-Key`; retries return the canonical event with `duplicate: true` and never create a second event/SMS/outbox.
+- `GET /api/v1/emergency/events?subjectUserId=...&limit=...` — Authorized primary/contact history within retention. Uses the central `emergencyAlerts` permission check; no emergency-only authorization shortcut.
+- `GET /api/v1/emergency/events/:id` — Authorized event, observed channel states, and append-only timeline.
+- `POST /api/v1/emergency/events/:id/acknowledge` — Trusted contact acknowledgement. Acknowledgement is idempotent and does **not** mark the primary user safe.
+- `POST /api/v1/emergency/events/:id/cancel` — Primary user cancels an accidental SOS; terminal state and cancellation propagate to SSE/dashboard.
+- `POST /api/v1/emergency/events/:id/resolve` — Primary user resolves an active emergency; terminal state propagates to SSE/dashboard.
+- `PATCH /api/v1/emergency/events/:id/channels` — Reports **observed** per-channel states (`created`, `queued`, `sending`, `sent`, `delivered`, `failed`, `acknowledged`). `sent` is radio/provider handoff only; `delivered` requires a positive delivery report. States never regress and terminal events reject channel updates.
+
+Lifecycle merges are monotonic (`active → acknowledged`, then `cancelled` or `resolved` terminal). Older/replayed state cannot reactivate a terminal event. `testMode` and the visible drill label are preserved in the event payload, timeline, SMS bodies, and remote alert. There is no emergency-call endpoint: manual calls are user-initiated `ACTION_DIAL` actions outside this API.
+
+### Notifications (Phase 6)
+
+- `POST /api/v1/notification-events` — Primary device uploads a persisted factual notification event using a unique `eventKey`; server stores history before Web Push attempts.
+- `GET /api/v1/notification-events?subjectUserId=...&limit=...` — Authorized primary/contact notification history.
+- `POST /api/v1/notification-events/acknowledge` — Trusted contact acknowledges reminders for one journey. Response explicitly reports `safetyStatusChanged: false`.
+- `GET /api/v1/notification-events/acknowledgements?journeyId=...` — Primary native client polls acknowledgement state and stops future contact SMS after connectivity returns.
+- `GET /api/v1/push/vapid-public-key`, `POST /api/v1/push/subscriptions`, `DELETE /api/v1/push/subscriptions` — Authenticated trusted-contact Web Push subscription lifecycle.
+
+Push attempts are deduplicated by event key and retried with bounded backoff. `sent` means the Web Push service accepted the request; it does not mean a device displayed it. VAPID keys are operator-provisioned as `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, and `WEB_PUSH_VAPID_SUBJECT`.
 
 ### Device Health
 

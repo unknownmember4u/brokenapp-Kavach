@@ -18,6 +18,7 @@
   "dependencies": {
     "@kavach/audit": "workspace:*",
     "@kavach/auth": "workspace:*",
-    "@kavach/shared-types": "workspace:*"
+    "@kavach/shared-types": "workspace:*",
+    "@kavach/synchronization": "workspace:*"
   }
 }

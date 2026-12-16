@@ -4,7 +4,8 @@ import KavachCore from "../../modules/kavach-core";
 import {
   requestBackgroundLocationPermission,
   requestForegroundLocationPermission,
-  requestNotificationPermission
+  requestNotificationPermission,
+  requestSmsAndSimPermissions
 } from "../permissions/androidPermissions";
 
 interface OnboardingScreenProps {
@@ -29,6 +30,12 @@ export function OnboardingScreen({ onComplete }: OnboardingScreenProps) {
 
   const handleNotifications = async () => {
     const res = await requestNotificationPermission();
+    setStepMessage(res.guidance);
+  };
+
+  const handleSmsPermissions = async () => {
+    const res = await requestSmsAndSimPermissions();
+    if (res.granted) KavachCore.retryPendingSms();
     setStepMessage(res.guidance);
   };
 
@@ -71,11 +78,20 @@ export function OnboardingScreen({ onComplete }: OnboardingScreenProps) {
         <Pressable style={styles.actionButton} onPress={() => void handleNotifications()}>
           <Text style={styles.actionButtonText}>3. Grant Notification Permission</Text>
         </Pressable>
+        <Pressable style={styles.actionButton} onPress={() => void handleSmsPermissions()}>
+          <Text style={styles.actionButtonText}>4. Enable SMS and SIM Status (Optional)</Text>
+        </Pressable>
+        <Pressable
+          style={styles.secondaryButton}
+          onPress={() => KavachCore.openExactAlarmSettings()}
+        >
+          <Text style={styles.secondaryButtonText}>5. Review Exact Alarm Access (Optional)</Text>
+        </Pressable>
         <Pressable
           style={styles.secondaryButton}
           onPress={() => KavachCore.openBatteryOptimizationSettings()}
         >
-          <Text style={styles.secondaryButtonText}>4. Exempt Battery Optimization (Realme UI)</Text>
+          <Text style={styles.secondaryButtonText}>6. Exempt Battery Optimization (Realme UI)</Text>
         </Pressable>
         <Text testID="onboarding-status-message" style={styles.statusText}>
           {stepMessage}

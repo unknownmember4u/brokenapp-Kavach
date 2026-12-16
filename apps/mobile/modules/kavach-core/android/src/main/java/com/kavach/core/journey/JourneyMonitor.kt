@@ -514,6 +514,16 @@ class JourneyMonitor(
       nowWallMs = nowWallMs
     )
 
+    if (nextState == JourneyState.ARRIVED) {
+      val etaErrorSec = abs((nowWallMs - journey.initialEtaMs) / 1000.0)
+      dao.recordMetricSample("eta.error_s", etaErrorSec, nowWallMs)
+      if (currentState == JourneyState.DELAYED && nowWallMs <= journey.initialEtaMs) {
+        dao.incrementMetricCounter("journey.false_delays", 1L, nowWallMs)
+      }
+    } else if (currentState == JourneyState.DELAYED && nextState == JourneyState.IN_PROGRESS && nowWallMs <= journey.initialEtaMs) {
+      dao.incrementMetricCounter("journey.false_delays", 1L, nowWallMs)
+    }
+
     return journey.copy(
       state = nextState.wireName,
       currentEtaMs = newEtaWallMs ?: journey.currentEtaMs,

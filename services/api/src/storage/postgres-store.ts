@@ -8,6 +8,11 @@ import type {
 } from "@kavach/auth";
 import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@kavach/contacts";
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
+import {
+  isEmergencyChannelTransitionAllowed,
+  type EmergencyChannelState,
+  type EmergencyEventRecord
+} from "@kavach/emergency";
 import type { JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
 import {
@@ -16,6 +21,8 @@ import {
   type GeocodeCacheEntry,
   type RouteCacheEntry
 } from "@kavach/routing";
+import { resolveSettingsLww, type ConflictResolutionOutcome } from "@kavach/synchronization";
+import { generateUuidV7 } from "@kavach/shared-types";
 import type {
   AuditEventRecord,
   DestinationCategory,
@@ -29,11 +36,17 @@ import type {
   RouteCoordinate,
   RouteMode,
   SavedDestination,
-  TrustedContactSummary
+  TrustedContactSummary,
+  UserSettingsRecord
 } from "@kavach/shared-types";
 import type { Redis } from "ioredis";
 import type { Pool, PoolClient } from "pg";
-import type { RepositoryBundle, StoredIdempotencyRecord } from "./types.js";
+import type {
+  NotificationHistoryRecord,
+  RepositoryBundle,
+  StoredIdempotencyRecord,
+  WebPushSubscriptionRecord
+} from "./types.js";
 
 function toIso(val: Date | string): string {
   return val instanceof Date ? val.toISOString() : new Date(val).toISOString();
@@ -77,9 +90,168 @@ async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promis
   }
 }
 
+interface EmergencyDbRow {
+  id: string;
+  user_id: string;
+  device_id: string;
+  journey_id: string | null;
+  event_type: string;
+  status: string;
+  test_mode: boolean;
+  version: number;
+  payload: Record<string, unknown>;
+  activated_at: Date | string;
+  acknowledged_at: Date | string | null;
+  cancelled_at: Date | string | null;
+  resolved_at: Date | string | null;
+  updated_at: Date | string;
+}
+
+interface EmergencyChannelDbRow {
+  id: string;
+  channel: string;
+  recipient: string;
+  status: string;
+  attempts: number;
+  updated_at: Date | string;
+  failure_reason: string | null;
+}
+
+interface EmergencyTimelineDbRow {
+  id: string;
+  event_type: string;
+  actor_user_id: string | null;
+  status: string;
+  detail: Record<string, unknown>;
+  created_at: Date | string;
+}
+
+async function loadEmergencyEvent(
+  client: Pool | PoolClient,
+  id: string
+): Promise<EmergencyEventRecord | null> {
+  const eventResult = await client.query<EmergencyDbRow>(
+    `SELECT id, user_id, device_id, journey_id, event_type, status, test_mode, version,
+       payload, activated_at, acknowledged_at, cancelled_at, resolved_at, updated_at
+     FROM emergency_events WHERE id = $1 LIMIT 1`,
+    [id]
+  );
+  const row = eventResult.rows[0];
+  if (!row) return null;
+  const channelsResult = await client.query<EmergencyChannelDbRow>(
+    `SELECT id, channel, recipient, status, attempts, updated_at, failure_reason
+     FROM emergency_event_channels WHERE emergency_event_id = $1 ORDER BY updated_at ASC`,
+    [id]
+  );
+  const timelineResult = await client.query<EmergencyTimelineDbRow>(
+    `SELECT id, event_type, actor_user_id, status, detail, created_at
+     FROM emergency_event_timeline WHERE emergency_event_id = $1 ORDER BY created_at ASC, id ASC`,
+    [id]
+  );
+  return {
+    id: row.id,
+    userId: row.user_id,
+    deviceId: row.device_id,
+    journeyId: row.journey_id,
+    eventType: row.event_type as EmergencyEventRecord["eventType"],
+    status: row.status as EmergencyEventRecord["status"],
+    testMode: Boolean(row.test_mode),
+    version: Number(row.version),
+    payload: row.payload ?? {},
+    channels: channelsResult.rows.map((channel) => ({
+      id: channel.id,
+      channel: channel.channel as EmergencyChannelState["channel"],
+      recipient: channel.recipient,
+      status: channel.status as EmergencyChannelState["status"],
+      attempts: Number(channel.attempts),
+      updatedAt: toIso(channel.updated_at),
+      failureReason: channel.failure_reason
+    })),
+    timeline: timelineResult.rows.map((entry) => ({
+      id: entry.id,
+      type: entry.event_type,
+      actorUserId: entry.actor_user_id,
+      status: entry.status as EmergencyEventRecord["timeline"][number]["status"],
+      createdAt: toIso(entry.created_at),
+      detail: entry.detail ?? {}
+    })),
+    activatedAt: toIso(row.activated_at),
+    acknowledgedAt: toNullableIso(row.acknowledged_at),
+    cancelledAt: toNullableIso(row.cancelled_at),
+    resolvedAt: toNullableIso(row.resolved_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+async function appendEmergencyTimeline(
+  client: PoolClient,
+  params: {
+    id: string;
+    type: string;
+    actorUserId: string | null;
+    status: string;
+    createdAt: string;
+    detail: Record<string, unknown>;
+  }
+): Promise<void> {
+  await client.query(
+    `INSERT INTO emergency_event_timeline
+       (id, emergency_event_id, event_type, actor_user_id, status, detail, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+     ON CONFLICT (emergency_event_id, id) DO NOTHING`,
+    [
+      generateUuidV7(Date.parse(params.createdAt)),
+      params.id,
+      params.type,
+      params.actorUserId,
+      params.status,
+      JSON.stringify(params.detail),
+      params.createdAt
+    ]
+  );
+}
+
 /**
  * Creates a production RepositoryBundle backed by PostgreSQL (`pg`) and optional Redis (`ioredis`).
  */
+interface NotificationDbRow {
+  id: string;
+  event_key: string;
+  primary_user_id: string;
+  contact_user_id: string | null;
+  journey_id: string | null;
+  event_type: string;
+  payload: Record<string, unknown>;
+  status: NotificationHistoryRecord["status"];
+  attempts: number;
+  next_attempt_at: Date | string;
+  last_attempt_at: Date | string | null;
+  sent_at: Date | string | null;
+  acknowledged_at: Date | string | null;
+  failure_reason: string | null;
+  created_at: Date | string;
+}
+
+function mapNotificationRow(row: NotificationDbRow): NotificationHistoryRecord {
+  return {
+    id: row.id,
+    eventKey: row.event_key,
+    primaryUserId: row.primary_user_id,
+    contactUserId: row.contact_user_id,
+    journeyId: row.journey_id,
+    eventType: row.event_type,
+    payload: row.payload,
+    status: row.status,
+    attempts: row.attempts,
+    nextAttemptAt: toIso(row.next_attempt_at),
+    lastAttemptAt: toNullableIso(row.last_attempt_at),
+    sentAt: toNullableIso(row.sent_at),
+    acknowledgedAt: toNullableIso(row.acknowledged_at),
+    failureReason: row.failure_reason,
+    createdAt: toIso(row.created_at)
+  };
+}
+
 export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): RepositoryBundle {
   const relCacheKey = (primaryUserId: string, contactUserId: string) =>
     `kavach:rel:${primaryUserId}:${contactUserId}`;
@@ -141,6 +313,338 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
         await redis.quit().catch(() => redis.disconnect());
       }
       await pool.end();
+    },
+
+    emergencyRepo: {
+      async createEmergency(input) {
+        return withTransaction(pool, async (client) => {
+          const existing = await loadEmergencyEvent(client, input.id);
+          if (existing) return { event: existing, inserted: false };
+          const locationRecordId =
+            typeof input.payload.locationRecordId === "string" &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              input.payload.locationRecordId
+            )
+              ? (input.payload.locationRecordId as string)
+              : null;
+          const inserted = await client.query(
+            `INSERT INTO emergency_events
+               (id, user_id, device_id, journey_id, event_type, location_record_id, status,
+                test_mode, version, payload, activated_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, 1, $8::jsonb, $9, $9)
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id`,
+            [
+              input.id,
+              input.userId,
+              input.deviceId,
+              input.journeyId,
+              input.eventType,
+              locationRecordId,
+              input.testMode,
+              JSON.stringify(input.payload),
+              input.activatedAt
+            ]
+          );
+          if ((inserted.rowCount ?? 0) === 0) {
+            const raced = await loadEmergencyEvent(client, input.id);
+            if (raced) return { event: raced, inserted: false };
+          }
+          const timeline = input.timeline[0];
+          if (timeline) {
+            await appendEmergencyTimeline(client, {
+              id: input.id,
+              type: timeline.type,
+              actorUserId: timeline.actorUserId,
+              status: timeline.status,
+              createdAt: timeline.createdAt,
+              detail: timeline.detail
+            });
+          }
+          const event = await loadEmergencyEvent(client, input.id);
+          if (!event) throw new Error("Emergency event insert did not commit");
+          return { event, inserted: true };
+        });
+      },
+      async getEmergency(id) {
+        return loadEmergencyEvent(pool, id);
+      },
+      async listEmergencies(primaryUserId, limit) {
+        const result = await pool.query<EmergencyDbRow>(
+          `SELECT id, user_id, device_id, journey_id, event_type, status, test_mode, version,
+             payload, activated_at, acknowledged_at, cancelled_at, resolved_at, updated_at
+           FROM emergency_events WHERE user_id = $1
+           ORDER BY activated_at DESC LIMIT $2`,
+          [primaryUserId, limit]
+        );
+        const events: EmergencyEventRecord[] = [];
+        for (const row of result.rows) {
+          const event = await loadEmergencyEvent(pool, row.id);
+          if (event) events.push(event);
+        }
+        return events;
+      },
+      async transitionEmergency(params) {
+        return withTransaction(pool, async (client) => {
+          const current = await loadEmergencyEvent(client, params.id);
+          if (
+            !current ||
+            current.version !== params.expectedVersion ||
+            current.status === "cancelled" ||
+            current.status === "resolved"
+          ) {
+            return current;
+          }
+          const updated = await client.query(
+            `UPDATE emergency_events
+             SET status = $1,
+                 version = version + 1,
+                 cancelled_at = CASE WHEN $1 = 'cancelled' THEN $2 ELSE cancelled_at END,
+                 resolved_at = CASE WHEN $1 = 'resolved' THEN $2 ELSE resolved_at END,
+                 updated_at = $2
+             WHERE id = $3 AND version = $4 AND status NOT IN ('cancelled', 'resolved')`,
+            [params.status, params.createdAt, params.id, params.expectedVersion]
+          );
+          if ((updated.rowCount ?? 0) === 0) return loadEmergencyEvent(client, params.id);
+          await appendEmergencyTimeline(client, {
+            id: params.id,
+            type: `emergency_${params.status}`,
+            actorUserId: params.actorUserId,
+            status: params.status,
+            createdAt: params.createdAt,
+            detail: {}
+          });
+          return loadEmergencyEvent(client, params.id);
+        });
+      },
+      async acknowledgeEmergency(params) {
+        return withTransaction(pool, async (client) => {
+          const current = await loadEmergencyEvent(client, params.id);
+          if (
+            !current ||
+            current.acknowledgedAt ||
+            current.status === "cancelled" ||
+            current.status === "resolved"
+          ) {
+            return current;
+          }
+          const updated = await client.query(
+            `UPDATE emergency_events
+             SET status = 'acknowledged', acknowledged_at = $1, updated_at = $1, version = version + 1
+             WHERE id = $2 AND acknowledged_at IS NULL AND status IN ('active', 'acknowledged')`,
+            [params.createdAt, params.id]
+          );
+          if ((updated.rowCount ?? 0) === 0) return loadEmergencyEvent(client, params.id);
+          await appendEmergencyTimeline(client, {
+            id: params.id,
+            type: "contact_acknowledged",
+            actorUserId: params.actorUserId,
+            status: "acknowledged",
+            createdAt: params.createdAt,
+            detail: {}
+          });
+          return loadEmergencyEvent(client, params.id);
+        });
+      },
+      async updateEmergencyChannel(params) {
+        await withTransaction(pool, async (client) => {
+          const event = await client.query<{ status: string }>(
+            "SELECT status FROM emergency_events WHERE id = $1 LIMIT 1",
+            [params.id]
+          );
+          const status = event.rows[0]?.status;
+          if (!status || status === "cancelled" || status === "resolved") return;
+          const existing = await client.query<EmergencyChannelDbRow>(
+            `SELECT id, channel, recipient, status, attempts, updated_at, failure_reason
+             FROM emergency_event_channels
+             WHERE emergency_event_id = $1 AND channel = $2 AND recipient = $3 LIMIT 1`,
+            [params.id, params.channel, params.recipient]
+          );
+          const previous = existing.rows[0];
+          const next =
+            previous &&
+            !isEmergencyChannelTransitionAllowed(
+              previous.status as EmergencyChannelState["status"],
+              params.status
+            )
+              ? (previous.status as EmergencyChannelState["status"])
+              : params.status;
+          await client.query(
+            `INSERT INTO emergency_event_channels
+               (id, emergency_event_id, channel, recipient, status, attempts, failure_reason, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (emergency_event_id, channel, recipient) DO UPDATE SET
+               status = excluded.status,
+               attempts = GREATEST(emergency_event_channels.attempts, excluded.attempts),
+               failure_reason = excluded.failure_reason,
+               updated_at = GREATEST(emergency_event_channels.updated_at, excluded.updated_at)`,
+            [
+              previous?.id ?? generateUuidV7(Date.parse(params.updatedAt)),
+              params.id,
+              params.channel,
+              params.recipient,
+              next,
+              params.attempts,
+              params.failureReason ?? null,
+              params.updatedAt
+            ]
+          );
+          await appendEmergencyTimeline(client, {
+            id: params.id,
+            type: `channel.${params.channel}`,
+            actorUserId: null,
+            status: next,
+            createdAt: params.updatedAt,
+            detail: { channel: params.channel, attempts: params.attempts }
+          });
+        });
+      }
+    },
+
+    notificationRepo: {
+      async upsertPushSubscription(subscription: WebPushSubscriptionRecord): Promise<void> {
+        await pool.query(
+          `INSERT INTO web_push_subscriptions (id, user_id, device_id, endpoint, p256dh_key, auth_key, created_at, updated_at, revoked_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NULL)
+           ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, device_id = excluded.device_id,
+             p256dh_key = excluded.p256dh_key, auth_key = excluded.auth_key, updated_at = NOW(), revoked_at = NULL`,
+          [
+            subscription.id,
+            subscription.userId,
+            subscription.deviceId,
+            subscription.endpoint,
+            subscription.p256dhKey,
+            subscription.authKey,
+            subscription.createdAt
+          ]
+        );
+      },
+
+      async revokePushSubscription(userId: string, endpoint: string): Promise<void> {
+        await pool.query(
+          "UPDATE web_push_subscriptions SET revoked_at = NOW(), updated_at = NOW() WHERE user_id = $1 AND endpoint = $2 AND revoked_at IS NULL",
+          [userId, endpoint]
+        );
+      },
+
+      async listPushSubscriptions(userId: string): Promise<WebPushSubscriptionRecord[]> {
+        const result = await pool.query<{
+          id: string;
+          user_id: string;
+          device_id: string | null;
+          endpoint: string;
+          p256dh_key: string;
+          auth_key: string;
+          created_at: Date | string;
+        }>(
+          "SELECT id, user_id, device_id, endpoint, p256dh_key, auth_key, created_at FROM web_push_subscriptions WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at ASC",
+          [userId]
+        );
+        return result.rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          deviceId: row.device_id,
+          endpoint: row.endpoint,
+          p256dhKey: row.p256dh_key,
+          authKey: row.auth_key,
+          createdAt: toIso(row.created_at)
+        }));
+      },
+
+      async createNotification(event) {
+        const inserted = await pool.query<NotificationDbRow>(
+          `INSERT INTO notification_history (id, event_key, primary_user_id, contact_user_id, journey_id, event_type, payload, status, attempts, next_attempt_at, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 0, $9, $10, $10)
+           ON CONFLICT (event_key) DO NOTHING
+           RETURNING id, event_key, primary_user_id, contact_user_id, journey_id, event_type, payload, status, attempts,
+             next_attempt_at, last_attempt_at, sent_at, acknowledged_at, failure_reason, created_at`,
+          [
+            event.id,
+            event.eventKey,
+            event.primaryUserId,
+            event.contactUserId,
+            event.journeyId,
+            event.eventType,
+            JSON.stringify(event.payload),
+            event.status,
+            event.nextAttemptAt,
+            event.createdAt
+          ]
+        );
+        if (inserted.rows[0])
+          return { record: mapNotificationRow(inserted.rows[0]), inserted: true };
+        const existing = await pool.query<NotificationDbRow>(
+          `SELECT id, event_key, primary_user_id, contact_user_id, journey_id, event_type, payload, status, attempts,
+             next_attempt_at, last_attempt_at, sent_at, acknowledged_at, failure_reason, created_at
+           FROM notification_history WHERE event_key = $1 LIMIT 1`,
+          [event.eventKey]
+        );
+        const row = existing.rows[0];
+        if (!row) throw new Error("Notification idempotency record disappeared");
+        return { record: mapNotificationRow(row), inserted: false };
+      },
+
+      async markNotificationAttempt(params) {
+        await pool.query(
+          `UPDATE notification_history SET status = $2, attempts = $3, last_attempt_at = $4,
+             next_attempt_at = $5, sent_at = CASE WHEN $2 = 'sent' THEN $4 ELSE sent_at END,
+             failure_reason = $6, updated_at = NOW() WHERE id = $1`,
+          [
+            params.id,
+            params.status,
+            params.attempts,
+            params.attemptedAt,
+            params.nextAttemptAt,
+            params.failureReason ?? null
+          ]
+        );
+      },
+
+      async listNotifications(primaryUserId, limit) {
+        const result = await pool.query<NotificationDbRow>(
+          `SELECT id, event_key, primary_user_id, contact_user_id, journey_id, event_type, payload, status, attempts,
+             next_attempt_at, last_attempt_at, sent_at, acknowledged_at, failure_reason, created_at
+           FROM notification_history WHERE primary_user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`,
+          [primaryUserId, limit]
+        );
+        return result.rows.map(mapNotificationRow);
+      },
+
+      async listPendingNotifications(nowIso, limit) {
+        const result = await pool.query<NotificationDbRow>(
+          `SELECT id, event_key, primary_user_id, contact_user_id, journey_id, event_type, payload, status, attempts,
+             next_attempt_at, last_attempt_at, sent_at, acknowledged_at, failure_reason, created_at
+           FROM notification_history WHERE (status IN ('queued', 'failed') AND next_attempt_at <= $1)
+             OR (status = 'sending' AND last_attempt_at <= $1::timestamptz - INTERVAL '2 minutes')
+           ORDER BY next_attempt_at ASC, created_at ASC LIMIT $2`,
+          [nowIso, limit]
+        );
+        return result.rows.map(mapNotificationRow);
+      },
+
+      async acknowledgeContact(primaryUserId, contactUserId, journeyId, nowIso) {
+        await withTransaction(pool, async (client) => {
+          await client.query(
+            `INSERT INTO notification_contact_acknowledgements (primary_user_id, contact_user_id, journey_id, acknowledged_at)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (primary_user_id, contact_user_id, journey_id)
+             DO UPDATE SET acknowledged_at = LEAST(notification_contact_acknowledgements.acknowledged_at, excluded.acknowledged_at)`,
+            [primaryUserId, contactUserId, journeyId, nowIso]
+          );
+          await client.query(
+            `UPDATE notification_history SET status = 'acknowledged', acknowledged_at = $4, updated_at = NOW()
+             WHERE primary_user_id = $1 AND contact_user_id = $2 AND journey_id = $3 AND status IN ('queued', 'failed', 'sent')`,
+            [primaryUserId, contactUserId, journeyId, nowIso]
+          );
+        });
+      },
+
+      async hasContactAcknowledged(primaryUserId, journeyId) {
+        const result = await pool.query(
+          "SELECT 1 FROM notification_contact_acknowledgements WHERE primary_user_id = $1 AND journey_id = $2 LIMIT 1",
+          [primaryUserId, journeyId]
+        );
+        return result.rowCount !== 0;
+      }
     },
 
     auditRepo: {
@@ -1710,13 +2214,15 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           preferred_route_mode: RouteMode;
           category: DestinationCategory;
           is_default: boolean;
+          version: number;
+          deleted_at: Date | string | null;
           created_at: Date | string;
           updated_at: Date | string;
         }>(
           `SELECT id, user_id, name, address, latitude, longitude, geofence_radius_m,
-                  preferred_route_mode, category, is_default, created_at, updated_at
+                  preferred_route_mode, category, is_default, version, deleted_at, created_at, updated_at
            FROM saved_destinations
-           WHERE user_id = $1
+           WHERE user_id = $1 AND deleted_at IS NULL
            ORDER BY is_default DESC, updated_at DESC`,
           [userId]
         );
@@ -1731,9 +2237,54 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           preferredRouteMode: r.preferred_route_mode,
           category: r.category,
           isDefault: r.is_default,
+          version: r.version,
+          deletedAt: toNullableIso(r.deleted_at),
           createdAt: toIso(r.created_at),
           updatedAt: toIso(r.updated_at)
         }));
+      },
+
+      async findById(userId: string, destinationId: string): Promise<SavedDestination | null> {
+        const res = await pool.query<{
+          id: string;
+          user_id: string;
+          name: string;
+          address: string | null;
+          latitude: number;
+          longitude: number;
+          geofence_radius_m: number;
+          preferred_route_mode: RouteMode;
+          category: DestinationCategory;
+          is_default: boolean;
+          version: number;
+          deleted_at: Date | string | null;
+          created_at: Date | string;
+          updated_at: Date | string;
+        }>(
+          `SELECT id, user_id, name, address, latitude, longitude, geofence_radius_m,
+                  preferred_route_mode, category, is_default, version, deleted_at, created_at, updated_at
+           FROM saved_destinations
+           WHERE id = $1 AND user_id = $2`,
+          [destinationId, userId]
+        );
+        const r = res.rows[0];
+        if (!r) return null;
+        return {
+          id: r.id,
+          userId: r.user_id,
+          name: r.name,
+          address: r.address,
+          latitude: r.latitude,
+          longitude: r.longitude,
+          geofenceRadiusM: r.geofence_radius_m,
+          preferredRouteMode: r.preferred_route_mode,
+          category: r.category,
+          isDefault: r.is_default,
+          version: r.version,
+          deletedAt: toNullableIso(r.deleted_at),
+          createdAt: toIso(r.created_at),
+          updatedAt: toIso(r.updated_at)
+        };
       },
 
       async upsert(dest: SavedDestination): Promise<SavedDestination> {
@@ -1748,13 +2299,15 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           preferred_route_mode: RouteMode;
           category: DestinationCategory;
           is_default: boolean;
+          version: number;
+          deleted_at: Date | string | null;
           created_at: Date | string;
           updated_at: Date | string;
         }>(
           `INSERT INTO saved_destinations
            (id, user_id, name, address, latitude, longitude, geofence_radius_m,
-            preferred_route_mode, category, is_default, created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            preferred_route_mode, category, is_default, version, deleted_at, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
            ON CONFLICT (id) DO UPDATE
            SET name = EXCLUDED.name,
                address = EXCLUDED.address,
@@ -1764,10 +2317,12 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
                preferred_route_mode = EXCLUDED.preferred_route_mode,
                category = EXCLUDED.category,
                is_default = EXCLUDED.is_default,
+               version = EXCLUDED.version,
+               deleted_at = EXCLUDED.deleted_at,
                updated_at = EXCLUDED.updated_at
            WHERE saved_destinations.user_id = EXCLUDED.user_id
            RETURNING id, user_id, name, address, latitude, longitude, geofence_radius_m,
-                     preferred_route_mode, category, is_default, created_at, updated_at`,
+                     preferred_route_mode, category, is_default, version, deleted_at, created_at, updated_at`,
           [
             dest.id,
             dest.userId,
@@ -1779,6 +2334,8 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
             dest.preferredRouteMode,
             dest.category,
             dest.isDefault,
+            dest.version ?? 1,
+            dest.deletedAt ?? null,
             dest.createdAt,
             dest.updatedAt
           ]
@@ -1798,17 +2355,235 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           preferredRouteMode: r.preferred_route_mode,
           category: r.category,
           isDefault: r.is_default,
+          version: r.version,
+          deletedAt: toNullableIso(r.deleted_at),
           createdAt: toIso(r.created_at),
           updatedAt: toIso(r.updated_at)
         };
       },
 
+      async softDeleteById(
+        userId: string,
+        destinationId: string,
+        deletedAt: string
+      ): Promise<boolean> {
+        const res = await pool.query(
+          `UPDATE saved_destinations
+           SET deleted_at = $3::timestamptz,
+               version = version + 1,
+               updated_at = $3::timestamptz
+           WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+          [destinationId, userId, deletedAt]
+        );
+        return (res.rowCount ?? 0) > 0;
+      },
+
       async deleteById(userId: string, destinationId: string): Promise<boolean> {
         const res = await pool.query(
-          `DELETE FROM saved_destinations WHERE id = $1 AND user_id = $2`,
+          `UPDATE saved_destinations
+           SET deleted_at = NOW(), version = version + 1, updated_at = NOW()
+           WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
           [destinationId, userId]
         );
         return (res.rowCount ?? 0) > 0;
+      }
+    },
+
+    userSettingsRepo: {
+      async getByUser(userId: string): Promise<UserSettingsRecord | null> {
+        const res = await pool.query<{
+          user_id: string;
+          preferred_route_mode: RouteMode;
+          default_geofence_radius_m: number;
+          missing_heartbeat_threshold_ms: number;
+          low_light_map: boolean;
+          version: number;
+          updated_seq: string | number;
+          updated_at: Date | string;
+        }>(
+          `SELECT user_id, preferred_route_mode, default_geofence_radius_m,
+                  missing_heartbeat_threshold_ms, low_light_map, version, updated_seq, updated_at
+           FROM user_settings
+           WHERE user_id = $1`,
+          [userId]
+        );
+        const r = res.rows[0];
+        if (!r) return null;
+        return {
+          userId: r.user_id,
+          preferredRouteMode: r.preferred_route_mode,
+          defaultGeofenceRadiusM: r.default_geofence_radius_m,
+          missingHeartbeatThresholdMs: r.missing_heartbeat_threshold_ms,
+          lowLightMap: r.low_light_map,
+          version: r.version,
+          updatedSeq: Number(r.updated_seq),
+          updatedAt: toIso(r.updated_at)
+        };
+      },
+
+      async upsertLww(incoming: UserSettingsRecord): Promise<{
+        record: UserSettingsRecord;
+        outcome: ConflictResolutionOutcome<UserSettingsRecord>;
+      }> {
+        return withTransaction(pool, async (client) => {
+          const curRes = await client.query<{
+            user_id: string;
+            preferred_route_mode: RouteMode;
+            default_geofence_radius_m: number;
+            missing_heartbeat_threshold_ms: number;
+            low_light_map: boolean;
+            version: number;
+            updated_seq: string | number;
+            updated_at: Date | string;
+          }>(
+            `SELECT user_id, preferred_route_mode, default_geofence_radius_m,
+                    missing_heartbeat_threshold_ms, low_light_map, version, updated_seq, updated_at
+             FROM user_settings
+             WHERE user_id = $1
+             FOR UPDATE`,
+            [incoming.userId]
+          );
+          const r = curRes.rows[0];
+          const current: UserSettingsRecord | null = r
+            ? {
+                userId: r.user_id,
+                preferredRouteMode: r.preferred_route_mode,
+                defaultGeofenceRadiusM: r.default_geofence_radius_m,
+                missingHeartbeatThresholdMs: r.missing_heartbeat_threshold_ms,
+                lowLightMap: r.low_light_map,
+                version: r.version,
+                updatedSeq: Number(r.updated_seq),
+                updatedAt: toIso(r.updated_at)
+              }
+            : null;
+          const outcome = resolveSettingsLww(incoming, current);
+          if (!outcome.applied) {
+            return { record: outcome.winning, outcome };
+          }
+          const w = outcome.winning;
+          await client.query(
+            `INSERT INTO user_settings
+             (user_id, preferred_route_mode, default_geofence_radius_m,
+              missing_heartbeat_threshold_ms, low_light_map, version, updated_seq, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (user_id) DO UPDATE
+             SET preferred_route_mode = EXCLUDED.preferred_route_mode,
+                 default_geofence_radius_m = EXCLUDED.default_geofence_radius_m,
+                 missing_heartbeat_threshold_ms = EXCLUDED.missing_heartbeat_threshold_ms,
+                 low_light_map = EXCLUDED.low_light_map,
+                 version = EXCLUDED.version,
+                 updated_seq = EXCLUDED.updated_seq,
+                 updated_at = EXCLUDED.updated_at`,
+            [
+              w.userId,
+              w.preferredRouteMode,
+              w.defaultGeofenceRadiusM,
+              w.missingHeartbeatThresholdMs,
+              w.lowLightMap,
+              w.version,
+              w.updatedSeq,
+              w.updatedAt
+            ]
+          );
+          return { record: w, outcome };
+        });
+      }
+    },
+
+    heartbeatMonitorRepo: {
+      async getSubjectHeartbeatInfo(userId: string, activeWindowMs = 30 * 60_000) {
+        const res = await pool.query<{
+          has_active_journey: boolean;
+          last_heartbeat_at: Date | string | null;
+        }>(
+          `SELECT
+             EXISTS (
+               SELECT 1 FROM journeys j
+               WHERE j.user_id = $1
+                 AND j.state IN ('active', 'in_progress', 'delayed', 'interrupted')
+             ) AS has_active_journey,
+             GREATEST(
+               (SELECT MAX(dh.recorded_at) FROM device_health dh
+                INNER JOIN devices d ON d.id = dh.device_id
+                WHERE d.user_id = $1),
+               (SELECT MAX(lr.received_at) FROM location_records lr
+                INNER JOIN devices d ON d.id = lr.device_id
+                WHERE d.user_id = $1)
+             ) AS last_heartbeat_at`,
+          [userId]
+        );
+        const row = res.rows[0];
+        const lastHeartbeatAt = toNullableIso(row?.last_heartbeat_at);
+        const recentSignal =
+          lastHeartbeatAt !== null && Date.now() - Date.parse(lastHeartbeatAt) <= activeWindowMs;
+        return {
+          activeSharing: Boolean(row?.has_active_journey || recentSignal),
+          lastHeartbeatAt
+        };
+      },
+
+      async listActivePrimaryUsers() {
+        const res = await pool.query<{ id: string }>(`SELECT id FROM users WHERE role = 'primary'`);
+        const list: Array<{
+          userId: string;
+          activeSharing: boolean;
+          lastHeartbeatAt: string | null;
+        }> = [];
+        for (const r of res.rows) {
+          const info = await this.getSubjectHeartbeatInfo(r.id);
+          if (info.activeSharing) {
+            list.push({ userId: r.id, ...info });
+          }
+        }
+        return list;
+      },
+
+      async hasRecentHeartbeatAlert(userId: string, sinceIso: string): Promise<boolean> {
+        const res = await pool.query<{ found: boolean }>(
+          `SELECT EXISTS(
+             SELECT 1 FROM heartbeat_alerts
+             WHERE user_id = $1 AND alerted_at >= $2::timestamptz
+           ) AS found`,
+          [userId, sinceIso]
+        );
+        return Boolean(res.rows[0]?.found);
+      },
+
+      async recordHeartbeatAlert(params): Promise<void> {
+        await pool.query(
+          `INSERT INTO heartbeat_alerts
+           (id, user_id, last_heartbeat_at, elapsed_ms, threshold_ms, alerted_at)
+           VALUES ($1, $2, $3::timestamptz, $4, $5, $6::timestamptz)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            params.id,
+            params.userId,
+            params.lastHeartbeatAt,
+            params.elapsedMs,
+            params.thresholdMs,
+            params.alertedAt
+          ]
+        );
+      },
+
+      async pruneRetention(params) {
+        const locRes = await pool.query(
+          `DELETE FROM location_records lr
+           WHERE lr.recorded_at < $1::timestamptz
+             AND NOT EXISTS (
+               SELECT 1 FROM emergency_events ee
+               WHERE ee.location_record_id = lr.id
+             )`,
+          [params.locationCutoffIso]
+        );
+        const alertRes = await pool.query(
+          `DELETE FROM heartbeat_alerts WHERE alerted_at < $1::timestamptz`,
+          [params.heartbeatCutoffIso]
+        );
+        return {
+          locationsDeleted: locRes.rowCount ?? 0,
+          alertsDeleted: alertRes.rowCount ?? 0
+        };
       }
     },
 
