@@ -8,12 +8,39 @@ import type {
 import type { ContactsRepository } from "@kavach/contacts";
 import type { DeviceRepository } from "@kavach/devices";
 import type { DeviceHealthRepository, HealthSubjectResolver } from "@kavach/health";
+import type { DestinationRepository, JourneyRepository } from "@kavach/journeys";
 import type { LocationRepository, PrimarySubjectResolver } from "@kavach/location";
+import type { GeocodeCacheStore } from "@kavach/routing";
 
 export interface SigningKeyRepository {
   saveSigningKey(record: SigningKeyRecord): Promise<void>;
   retireOtherSigningKeys(activeKid: string, retiredAt: string): Promise<void>;
   listSigningKeys(): Promise<SigningKeyRecord[]>;
+}
+
+export interface StoredIdempotencyRecord {
+  requestHash: string;
+  responseStatus: number;
+  responseBody: unknown;
+}
+
+export interface IdempotencyRepository {
+  get(
+    userId: string,
+    method: string,
+    path: string,
+    idempotencyKey: string
+  ): Promise<StoredIdempotencyRecord | null>;
+  save(params: {
+    userId: string;
+    method: string;
+    path: string;
+    idempotencyKey: string;
+    requestHash: string;
+    responseStatus: number;
+    responseBody: unknown;
+    expiresAt: string;
+  }): Promise<void>;
 }
 
 /**
@@ -27,6 +54,10 @@ export interface RepositoryBundle {
   contactsRepo: ContactsRepository;
   locationRepo: LocationRepository;
   healthRepo: DeviceHealthRepository;
+  journeyRepo: JourneyRepository;
+  destinationRepo: DestinationRepository;
+  geocodeCacheRepo: GeocodeCacheStore;
+  idempotencyRepo: IdempotencyRepository;
   deviceLookup: DeviceStatusLookup;
   relationshipLookup: RelationshipLookup;
   subjectResolver: PrimarySubjectResolver & HealthSubjectResolver;

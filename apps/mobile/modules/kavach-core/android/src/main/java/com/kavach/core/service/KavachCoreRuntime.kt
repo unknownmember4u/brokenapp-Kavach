@@ -3,16 +3,22 @@ package com.kavach.core.service
 import android.content.Context
 import android.os.SystemClock
 import com.kavach.core.auth.NativeTokenStore
+import com.kavach.core.db.JourneyEntity
+import com.kavach.core.db.JourneyProgressEntity
 import com.kavach.core.db.KavachDatabaseDao
 import com.kavach.core.db.KavachSqliteOpenHelper
 import com.kavach.core.db.LocationRecordEntity
 import com.kavach.core.health.DeviceHealthCollector
 import com.kavach.core.health.DeviceHealthState
+import com.kavach.core.journey.JourneyGeofenceHelper
+import com.kavach.core.journey.JourneyMonitor
+import com.kavach.core.journey.JourneyRecoveryManager
 import com.kavach.core.location.AdaptiveScheduler
 import com.kavach.core.location.LocationQualityPipeline
 import com.kavach.core.location.LocationQualityState
 import com.kavach.core.location.ProcessedLocation
 import com.kavach.core.location.SchedulerMode
+import com.kavach.core.routing.OfflineDistanceRoutingProvider
 import com.kavach.core.sync.DaoSyncOutboxStore
 import com.kavach.core.sync.HttpSyncTransport
 import com.kavach.core.sync.SyncEngine
@@ -27,7 +33,9 @@ data class CoreRuntimeStateSnapshot(
   val activeProvider: String,
   val latestLocation: LocationRecordEntity?,
   val health: DeviceHealthState,
-  val recentRecoveryEvents: List<com.kavach.core.db.RecoveryEventEntity>
+  val recentRecoveryEvents: List<com.kavach.core.db.RecoveryEventEntity>,
+  val activeJourney: JourneyEntity? = null,
+  val activeJourneyProgress: JourneyProgressEntity? = null
 )
 
 /**
@@ -77,6 +85,10 @@ class KavachCoreRuntime private constructor(
   val pipeline = LocationQualityPipeline(phase1SyncDisabled = false)
   val scheduler = AdaptiveScheduler()
   val throttler = UiEventThrottler(minIntervalMs = 1_000L)
+  val routingProvider = OfflineDistanceRoutingProvider()
+  val journeyMonitor = JourneyMonitor(dao, routingProvider = routingProvider)
+  val journeyRecoveryManager = JourneyRecoveryManager(dao, journeyMonitor)
+  val geofenceHelper = JourneyGeofenceHelper(appContext)
 
   private val serviceRunning = AtomicBoolean(false)
   private val listeners = CopyOnWriteArraySet<(CoreRuntimeStateSnapshot) -> Unit>()
@@ -127,6 +139,8 @@ class KavachCoreRuntime private constructor(
       hasLocationPermission = health.fineLocationGranted || health.coarseLocationGranted,
       gpsEnabled = health.gpsState == "enabled"
     )
+    val activeJourney = dao.getActiveJourney()
+    val activeProgress = activeJourney?.let { dao.getJourneyProgress(it.id) }
     return CoreRuntimeStateSnapshot(
       sharingEnabled = sharing,
       serviceRunning = running,
@@ -135,7 +149,9 @@ class KavachCoreRuntime private constructor(
       activeProvider = activeProviderName,
       latestLocation = dao.getLatestLocationRecord(),
       health = health,
-      recentRecoveryEvents = dao.getRecentRecoveryEvents(10)
+      recentRecoveryEvents = dao.getRecentRecoveryEvents(10),
+      activeJourney = activeJourney,
+      activeJourneyProgress = activeProgress
     )
   }
 

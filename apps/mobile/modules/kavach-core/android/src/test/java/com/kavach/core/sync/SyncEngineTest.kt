@@ -5,6 +5,7 @@ import com.kavach.core.auth.StoredAuthSession
 import com.kavach.core.auth.TokenStorageBackend
 import com.kavach.core.db.AesGcmCipherCore
 import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.db.OutboxItemEntity
 import com.kavach.core.db.UuidV7Generator
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -52,6 +53,23 @@ private class FakeOutboxStore : SyncOutboxStore {
 
   val syncedIds = HashSet<String>()
   val permanentlyFailed = HashSet<String>()
+  val outboxItems = mutableListOf<OutboxItemEntity>()
+  val syncedOutboxIds = HashSet<String>()
+  val failedOutboxIds = HashSet<String>()
+
+  override fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int): List<OutboxItemEntity> {
+    return outboxItems
+      .filter { !syncedOutboxIds.contains(it.id) && !failedOutboxIds.contains(it.id) }
+      .take(limit)
+  }
+
+  override fun markOutboxSynced(id: String) {
+    syncedOutboxIds.add(id)
+  }
+
+  override fun markOutboxFailed(id: String) {
+    failedOutboxIds.add(id)
+  }
 
   override fun markLocationsSynced(ids: List<String>) {
     syncedIds.addAll(ids)
@@ -391,5 +409,72 @@ class SyncEngineTest {
     assertTrue(outbox.permanentlyFailed.contains(loc1.id))
     assertNotNull(tokenStore.getLastSyncError())
     assertTrue(engine.syncPending() is SyncOutcome.NothingToSync)
+  }
+
+  @Test
+  fun drainsJourneyOutboxEventsWithIdempotencyKeyOnReconnection() {
+    val (tokenStore, _) = createTokenStore()
+    val clock = FakeSyncClock()
+    tokenStore.saveSession(
+      StoredAuthSession(
+        baseUrl = "https://kavach.local",
+        accessToken = "acc-1",
+        refreshToken = "ref-1",
+        expiresAtEpochMs = clock.wallMs + 900_000L,
+        userId = "user-1",
+        role = "primary",
+        deviceId = "dev-1"
+      )
+    )
+    val outbox = FakeOutboxStore()
+    val itemId = UuidV7Generator.generate(clock.wallMs)
+    outbox.outboxItems.add(
+      OutboxItemEntity(
+        id = itemId,
+        type = "journey.create",
+        priority = 10,
+        payload = """{"method":"POST","path":"/api/v1/journeys","body":{"id":"$itemId","destinationName":"Home"}}""",
+        status = "pending",
+        retryCount = 0,
+        nextAttemptAtElapsedMs = 0L,
+        createdAtWallMs = clock.wallMs,
+        expiresAtWallMs = clock.wallMs + 86_400_000L
+      )
+    )
+
+    var capturedKey: String? = null
+    var capturedUrl: String? = null
+    val transport = object : SyncTransport {
+      override fun postLocationsBatch(
+        baseUrl: String,
+        accessToken: String,
+        payloadBytes: ByteArray,
+        gzipped: Boolean
+      ) = error("unused")
+
+      override fun refreshTokens(baseUrl: String, refreshToken: String, deviceId: String) =
+        error("unused")
+
+      override fun getCurrentDevice(baseUrl: String, accessToken: String) = error("unused")
+
+      override fun sendOutboxRequest(
+        method: String,
+        url: String,
+        accessToken: String,
+        idempotencyKey: String,
+        jsonBody: String
+      ): HttpTransportResponse {
+        capturedKey = idempotencyKey
+        capturedUrl = url
+        return HttpTransportResponse(200, """{"id":"$itemId","state":"active"}""")
+      }
+    }
+
+    val engine = SyncEngine(tokenStore, outbox, transport, clock)
+    val outcome = engine.syncPending()
+    assertTrue(outcome is SyncOutcome.Synced)
+    assertEquals(itemId, capturedKey)
+    assertEquals("https://kavach.local/api/v1/journeys", capturedUrl)
+    assertTrue(outbox.syncedOutboxIds.contains(itemId))
   }
 }

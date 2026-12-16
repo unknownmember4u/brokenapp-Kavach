@@ -12,7 +12,7 @@ data class SchemaMigration(
 )
 
 object KavachSchemaMigrations {
-  const val CURRENT_VERSION: Int = 2
+  const val CURRENT_VERSION: Int = 3
 
   val migrations: List<SchemaMigration> = listOf(
     SchemaMigration(
@@ -266,6 +266,56 @@ object KavachSchemaMigrations {
         """
         CREATE INDEX IF NOT EXISTS idx_emergency_events_retention
           ON emergency_events(synced, activated_wall_ms DESC)
+        """.trimIndent()
+      )
+    ),
+    SchemaMigration(
+      version = 3,
+      name = "0003_phase4_journeys_and_destinations",
+      statements = listOf(
+        """
+        ALTER TABLE saved_destinations ADD COLUMN category TEXT NOT NULL DEFAULT 'custom'
+        """.trimIndent(),
+        """
+        ALTER TABLE saved_destinations ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS recent_destinations (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          address TEXT,
+          latitude REAL NOT NULL,
+          longitude REAL NOT NULL,
+          geofence_radius_m INTEGER NOT NULL DEFAULT 100,
+          preferred_route_mode TEXT NOT NULL DEFAULT 'driving',
+          last_used_wall_ms INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_recent_destinations_used
+          ON recent_destinations(last_used_wall_ms DESC)
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN preferred_route_mode TEXT NOT NULL DEFAULT 'driving'
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN updated_wall_ms INTEGER NOT NULL DEFAULT 0
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_journeys_state
+          ON journeys(state, started_wall_ms DESC)
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS journey_progress (
+          journey_id TEXT PRIMARY KEY,
+          distance_remaining_m REAL NOT NULL,
+          route_progress REAL NOT NULL,
+          movement_state TEXT NOT NULL,
+          quality_state TEXT NOT NULL,
+          connectivity_state TEXT NOT NULL,
+          updated_elapsed_ms INTEGER NOT NULL,
+          updated_wall_ms INTEGER NOT NULL
+        )
         """.trimIndent()
       )
     )

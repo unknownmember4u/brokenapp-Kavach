@@ -370,6 +370,12 @@ importers:
 
   internal/journeys:
     dependencies:
+      '@kavach/audit':
+        specifier: workspace:*
+        version: link:../audit
+      '@kavach/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@kavach/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
@@ -438,15 +444,33 @@ importers:
       '@fastify/rate-limit':
         specifier: 11.3.0
         version: 11.3.0
+      '@kavach/audit':
+        specifier: workspace:*
+        version: link:../../internal/audit
       '@kavach/auth':
         specifier: workspace:*
         version: link:../../internal/auth
+      '@kavach/contacts':
+        specifier: workspace:*
+        version: link:../../internal/contacts
       '@kavach/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@kavach/devices':
+        specifier: workspace:*
+        version: link:../../internal/devices
       '@kavach/health':
         specifier: workspace:*
         version: link:../../internal/health
+      '@kavach/journeys':
+        specifier: workspace:*
+        version: link:../../internal/journeys
+      '@kavach/location':
+        specifier: workspace:*
+        version: link:../../internal/location
+      '@kavach/routing':
+        specifier: workspace:*
+        version: link:../../internal/routing
       '@kavach/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types

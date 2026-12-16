@@ -1,5 +1,6 @@
 import type {
   DeviceHealthSnapshot,
+  JourneySummary,
   PresenceSnapshot,
   TrustedContactSummary
 } from "@kavach/shared-types";
@@ -35,6 +36,7 @@ export function App() {
   const [pairingMessage, setPairingMessage] = useState<string | null>(null);
 
   const [latestLocation, setLatestLocation] = useState<LatestLocationView | null>(null);
+  const [latestJourney, setLatestJourney] = useState<JourneySummary | null>(null);
   const [latestHealth, setLatestHealth] = useState<DeviceHealthSnapshot | null>(null);
   const [presence, setPresence] = useState<PresenceSnapshot | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -76,8 +78,15 @@ export function App() {
             setLocationError(err.message);
           }
         }
+        try {
+          const journey = await client.getActiveJourney(active.primaryUserId);
+          setLatestJourney(journey);
+        } catch {
+          setLatestJourney(null);
+        }
       } else {
         setLatestLocation(null);
+        setLatestJourney(null);
       }
     } catch (err) {
       if (err instanceof DashboardApiError && err.status === 401) {
@@ -162,8 +171,14 @@ export function App() {
                 setLatestHealth(JSON.parse(rawData) as DeviceHealthSnapshot);
               } else if (eventName === "presence.updated" && rawData) {
                 setPresence(JSON.parse(rawData) as PresenceSnapshot);
+              } else if (eventName === "journey.updated" && rawData) {
+                const parsed = JSON.parse(rawData) as JourneySummary;
+                if (parsed && typeof parsed.id === "string") {
+                  setLatestJourney(parsed);
+                }
               } else if (eventName === "revoked") {
                 setLatestLocation(null);
+                setLatestJourney(null);
                 setLatestHealth(null);
                 setPresence(null);
                 setLocationError("Access revoked by primary user");
@@ -232,6 +247,7 @@ export function App() {
     setSession(null);
     setContacts([]);
     setLatestLocation(null);
+    setLatestJourney(null);
     setLatestHealth(null);
     setPresence(null);
   };
@@ -543,10 +559,32 @@ export function App() {
             }}
           >
             <div style={{ padding: "0.9rem", background: "#f8fafc", borderRadius: 8 }}>
-              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>Journey Status (Phase 4)</h3>
-              <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
-                No active journey. Destination monitoring & ETA appear here in Phase 4.
-              </p>
+              <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>Journey Status</h3>
+              {latestJourney ? (
+                <div
+                  style={{ fontSize: "0.85rem", color: "#0f172a", display: "grid", gap: "0.25rem" }}
+                >
+                  <p style={{ margin: 0 }}>
+                    <strong>{latestJourney.destinationName}</strong> ·{" "}
+                    <span style={{ textTransform: "uppercase", fontWeight: 700 }}>
+                      {latestJourney.state}
+                    </span>
+                  </p>
+                  <p style={{ margin: 0, color: "#334155" }}>
+                    ETA: {new Date(latestJourney.currentEta).toLocaleTimeString()} ·{" "}
+                    {latestJourney.etaIsOffline ? "Offline Approx" : "Live Route"} (
+                    {latestJourney.routingSource})
+                  </p>
+                  <p style={{ margin: 0, color: "#64748b", fontSize: "0.78rem" }}>
+                    Geofence: {latestJourney.geofenceRadiusM}m · Started:{" "}
+                    {new Date(latestJourney.startedAt).toLocaleTimeString()}
+                  </p>
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: "0.85rem", color: "#475569" }}>
+                  No active journey right now.
+                </p>
+              )}
             </div>
             <div style={{ padding: "0.9rem", background: "#f8fafc", borderRadius: 8 }}>
               <h3 style={{ margin: "0 0 0.35rem", fontSize: "1rem" }}>
@@ -594,6 +632,7 @@ export function App() {
             <Suspense fallback={<p style={{ marginTop: "1rem" }}>Loading map engine…</p>}>
               <LazyMapPanel
                 location={latestLocation}
+                activeJourney={latestJourney}
                 displayStatus={freshness.displayStatus}
                 accessToken={session.accessToken}
                 theme={mapTheme}

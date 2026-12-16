@@ -1,15 +1,15 @@
 # ADR-0008: Routing and Geocoding Providers
 
-- **Status:** Proposed (Provider selection decided in Phases 4 and 5)
+- **Status:** Accepted (Offline `RoutingProvider` + Nominatim Geocoding in Phase 4; Online traffic routing in Phase 5)
 - **Date:** 2026-12-16
-- **PRD References:** Section 4.4, Section 4.5, Section 17 (Phases 4–5)
+- **PRD References:** Section 4.4, Section 4.5, Section 17 (Phases 4–5), `ADR-0015`
 
 ## Context
 
-KAVACH requires destination search/geocoding (Phase 4) and online traffic-aware routing with offline distance/speed fallback (Phase 5). The owner has not yet supplied a routing/geocoding provider choice or API keys.
+KAVACH requires destination search/geocoding and offline-capable route approximation in Phase 4, followed by online traffic-aware routing in Phase 5.
 
 ## Decision
 
-- Define a strict `RoutingProvider` abstraction (`OnlineRoutingProvider`, `CachedRoutingProvider`, `OfflineDistanceProvider`) in `internal/routing` and `kavach-core`.
-- Defer final online provider selection (e.g., self-hosted OSRM/Valhalla vs managed API) to Phase 4/5 once owner confirms operating region and provider/API keys.
-- Offline ETA fallback is always implemented locally in Kotlin and explicitly labelled approximate (`etaIsOffline: true`).
+- Define a strict `RoutingProvider` abstraction in both `internal/routing` and `kavach-core` (`OfflineDistanceRoutingProvider` implemented in Phase 4; `CachedRoutingProvider` and `OnlineRoutingProvider` added in Phase 5).
+- `OfflineDistanceRoutingProvider` computes straight-line Haversine distance × road-winding factor (`1.25`) using travel-mode speeds and **always** sets `etaIsOffline: true`, `routingSource: "offline_straight_line_approx"`, and `confidence: "approximate"` so an offline estimate is never presented as a real road or traffic-aware route.
+- Geocoding uses backend-proxied, cached, 1 req/s rate-limited OpenStreetMap Nominatim (`ADR-0015`).

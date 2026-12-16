@@ -14,7 +14,13 @@ import {
 import { ContactsService } from "@kavach/contacts";
 import { DeviceService, type DeviceApprovalVerifier } from "@kavach/devices";
 import { DeviceHealthService } from "@kavach/health";
+import { DestinationService, JourneyService } from "@kavach/journeys";
 import { LocationService } from "@kavach/location";
+import {
+  NominatimGeocodingProvider,
+  OfflineDistanceRoutingProvider,
+  type RoutingProvider
+} from "@kavach/routing";
 import type { ApiErrorEnvelope } from "@kavach/shared-types";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
@@ -26,9 +32,12 @@ import { registerAuditRoutes } from "./routes/audit.js";
 import { createAuthenticateHook } from "./routes/auth-guard.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerContactRoutes } from "./routes/contacts.js";
+import { registerDestinationRoutes } from "./routes/destinations.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerJourneyRoutes } from "./routes/journeys.js";
 import { registerLocationRoutes } from "./routes/locations.js";
+import { registerRoutingRoutes } from "./routes/routing.js";
 import { registerStreamRoutes } from "./routes/stream.js";
 import { registerTileRoutes } from "./routes/tiles.js";
 import { registerUserRoutes } from "./routes/users.js";
@@ -55,6 +64,8 @@ export interface BuildAppOptions {
   locationRetentionHours?: number;
   locationStaleThresholdMs?: number;
   approvalVerifier?: DeviceApprovalVerifier;
+  routingProvider?: RoutingProvider;
+  geocodingProvider?: NominatimGeocodingProvider;
 }
 
 export interface KavachRuntimeContext {
@@ -65,6 +76,10 @@ export interface KavachRuntimeContext {
   contactsService: ContactsService;
   locationService: LocationService;
   healthService: DeviceHealthService;
+  journeyService: JourneyService;
+  destinationService: DestinationService;
+  routingProvider: RoutingProvider;
+  geocodingProvider: NominatimGeocodingProvider;
   auditService: AuditService;
   authGuard: AuthorizationGuard;
   sseHub: SseHub;
@@ -314,6 +329,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   );
 
+  const journeyService = new JourneyService(
+    repositories.journeyRepo,
+    authGuard,
+    repositories.subjectResolver,
+    {
+      audit: auditService,
+      eventHook: {
+        async onJourneyUpdated(subjectUserId, journey): Promise<void> {
+          await sseHub.publishJourneyUpdated(subjectUserId, journey);
+        }
+      }
+    }
+  );
+
+  const destinationService = new DestinationService(repositories.destinationRepo);
+  const routingProvider = options.routingProvider ?? new OfflineDistanceRoutingProvider();
+  const geocodingProvider =
+    options.geocodingProvider ??
+    new NominatimGeocodingProvider({
+      baseUrl: env.GEOCODER_BASE_URL,
+      userAgent: env.GEOCODER_USER_AGENT,
+      cache: repositories.geocodeCacheRepo
+    });
+
   app.decorate("kavach", {
     repositories,
     jwtKeys,
@@ -322,6 +361,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     contactsService,
     locationService,
     healthService,
+    journeyService,
+    destinationService,
+    routingProvider,
+    geocodingProvider,
     auditService,
     authGuard,
     sseHub
@@ -414,6 +457,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   registerUserRoutes(app, authService, authenticate);
   registerDeviceRoutes(app, deviceService, authenticate);
   registerContactRoutes(app, contactsService, authenticate, authRateLimitMax);
+  registerDestinationRoutes(
+    app,
+    destinationService,
+    geocodingProvider,
+    repositories.idempotencyRepo,
+    authenticate
+  );
+  registerJourneyRoutes(app, journeyService, repositories.idempotencyRepo, authenticate);
+  registerRoutingRoutes(app, routingProvider, authenticate);
   registerLocationRoutes(app, locationService, authenticate);
   registerAuditRoutes(app, auditService, authenticate);
   registerTileRoutes(app, authenticate, {

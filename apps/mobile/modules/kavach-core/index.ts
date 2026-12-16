@@ -72,6 +72,82 @@ export interface NativeRecoveryEvent {
   wallClockMs: number;
 }
 
+export interface NativeSavedDestination {
+  id: string;
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  geofenceRadiusM: number;
+  preferredRouteMode: "walking" | "driving" | "transit";
+  updatedAtMs: number;
+  category: "home" | "college" | "work" | "custom";
+  isDefault: boolean;
+}
+
+export interface NativeRecentDestination {
+  id: string;
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  geofenceRadiusM: number;
+  preferredRouteMode: "walking" | "driving" | "transit";
+  lastUsedWallMs: number;
+}
+
+export interface NativeRouteEstimate {
+  distanceMeters: number;
+  durationSeconds: number;
+  estimatedArrivalWallMs: number;
+  routingSource: string;
+  etaIsOffline: boolean;
+  confidence: string;
+  disclaimer: string;
+}
+
+export type NativeJourneyState =
+  | "draft"
+  | "active"
+  | "in_progress"
+  | "delayed"
+  | "arrived"
+  | "cancelled"
+  | "expired"
+  | "interrupted";
+
+export interface NativeJourney {
+  id: string;
+  destinationId: string | null;
+  destinationName: string;
+  destLat: number;
+  destLng: number;
+  geofenceRadiusM: number;
+  originLat: number;
+  originLng: number;
+  initialEtaMs: number;
+  currentEtaMs: number;
+  routingSource: string;
+  etaIsOffline: boolean;
+  state: NativeJourneyState;
+  startedElapsedMs: number;
+  startedWallMs: number;
+  completedWallMs: number | null;
+  preferredRouteMode: "walking" | "driving" | "transit";
+  updatedWallMs: number;
+}
+
+export interface NativeJourneyProgress {
+  journeyId: string;
+  distanceRemainingM: number;
+  routeProgress: number;
+  movementState: string;
+  qualityState: string;
+  connectivityState: string;
+  updatedElapsedMs: number;
+  updatedWallMs: number;
+}
+
 export interface NativeCoreStateSnapshot {
   sharingEnabled: boolean;
   serviceRunning: boolean;
@@ -81,6 +157,8 @@ export interface NativeCoreStateSnapshot {
   latestLocation: NativeLocationRecord | null;
   health: NativeDeviceHealth;
   recentRecoveryEvents: NativeRecoveryEvent[];
+  activeJourney?: NativeJourney | null;
+  activeJourneyProgress?: NativeJourneyProgress | null;
 }
 
 export interface NativeSessionStatus {
@@ -132,6 +210,40 @@ interface KavachCoreNativeModule {
   ): Promise<NativeSessionStatus>;
   logoutNative?(): Promise<NativeSessionStatus>;
   triggerSyncNow?(): Promise<NativeSessionStatus>;
+  listSavedDestinations?(): NativeSavedDestination[];
+  saveDestination?(
+    id: string | null,
+    name: string,
+    address: string | null,
+    latitude: number,
+    longitude: number,
+    geofenceRadiusM: number,
+    preferredRouteMode: "walking" | "driving" | "transit",
+    category: "home" | "college" | "work" | "custom",
+    isDefault: boolean
+  ): NativeSavedDestination;
+  deleteDestination?(id: string): boolean;
+  listRecentDestinations?(): NativeRecentDestination[];
+  estimateOfflineRoute?(
+    originLat: number,
+    originLng: number,
+    destLat: number,
+    destLng: number,
+    mode: "walking" | "driving" | "transit"
+  ): NativeRouteEstimate;
+  startJourney?(
+    destinationId: string | null,
+    destinationName: string,
+    destLat: number,
+    destLng: number,
+    geofenceRadiusM: number,
+    originLat: number,
+    originLng: number,
+    preferredRouteMode: "walking" | "driving" | "transit"
+  ): NativeCoreStateSnapshot;
+  extendJourneyEta?(journeyId: string, extendMinutes: number): NativeCoreStateSnapshot;
+  confirmJourneyArrival?(journeyId: string): NativeCoreStateSnapshot;
+  cancelJourney?(journeyId: string): NativeCoreStateSnapshot;
   addListener?(
     eventName: "onStateUpdate",
     listener: (snapshot: NativeCoreStateSnapshot) => void
@@ -282,6 +394,120 @@ const KavachCore = {
       return nativeModule.triggerSyncNow();
     }
     return this.getSessionStatus();
+  },
+
+  listSavedDestinations(): NativeSavedDestination[] {
+    return nativeModule?.listSavedDestinations ? nativeModule.listSavedDestinations() : [];
+  },
+
+  saveDestination(input: {
+    id?: string | null;
+    name: string;
+    address?: string | null;
+    latitude: number;
+    longitude: number;
+    geofenceRadiusM?: number;
+    preferredRouteMode?: "walking" | "driving" | "transit";
+    category?: "home" | "college" | "work" | "custom";
+    isDefault?: boolean;
+  }): NativeSavedDestination | null {
+    if (!nativeModule?.saveDestination) return null;
+    return nativeModule.saveDestination(
+      input.id ?? null,
+      input.name,
+      input.address ?? null,
+      input.latitude,
+      input.longitude,
+      input.geofenceRadiusM ?? 150,
+      input.preferredRouteMode ?? "driving",
+      input.category ?? "custom",
+      Boolean(input.isDefault)
+    );
+  },
+
+  deleteDestination(id: string): boolean {
+    return nativeModule?.deleteDestination ? nativeModule.deleteDestination(id) : false;
+  },
+
+  listRecentDestinations(): NativeRecentDestination[] {
+    return nativeModule?.listRecentDestinations ? nativeModule.listRecentDestinations() : [];
+  },
+
+  estimateOfflineRoute(input: {
+    originLat: number;
+    originLng: number;
+    destLat: number;
+    destLng: number;
+    mode?: "walking" | "driving" | "transit";
+  }): NativeRouteEstimate {
+    if (nativeModule?.estimateOfflineRoute) {
+      return nativeModule.estimateOfflineRoute(
+        input.originLat,
+        input.originLng,
+        input.destLat,
+        input.destLng,
+        input.mode ?? "driving"
+      );
+    }
+    const rad = Math.PI / 180;
+    const dLat = (input.destLat - input.originLat) * rad;
+    const dLon = (input.destLng - input.originLng) * rad;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(input.originLat * rad) * Math.cos(input.destLat * rad) * Math.sin(dLon / 2) ** 2;
+    const straightM = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    const approxM = straightM * 1.25;
+    const speed = input.mode === "walking" ? 1.35 : input.mode === "transit" ? 5.5 : 8.33;
+    const durationSeconds = approxM > 10 ? Math.max(60, Math.round(approxM / speed)) : 0;
+    return {
+      distanceMeters: approxM,
+      durationSeconds,
+      estimatedArrivalWallMs: Date.now() + durationSeconds * 1000,
+      routingSource: "offline_straight_line_approx",
+      etaIsOffline: true,
+      confidence: "approximate",
+      disclaimer:
+        "Offline straight-line estimate (x1.25 road factor); no live traffic or road geometry"
+    };
+  },
+
+  startJourney(input: {
+    destinationId?: string | null;
+    destinationName: string;
+    destLat: number;
+    destLng: number;
+    geofenceRadiusM?: number;
+    originLat: number;
+    originLng: number;
+    preferredRouteMode?: "walking" | "driving" | "transit";
+  }): NativeCoreStateSnapshot | null {
+    if (!nativeModule?.startJourney) return null;
+    return nativeModule.startJourney(
+      input.destinationId ?? null,
+      input.destinationName,
+      input.destLat,
+      input.destLng,
+      input.geofenceRadiusM ?? 150,
+      input.originLat,
+      input.originLng,
+      input.preferredRouteMode ?? "driving"
+    );
+  },
+
+  extendJourneyEta(journeyId: string, extendMinutes: number): NativeCoreStateSnapshot | null {
+    return nativeModule?.extendJourneyEta
+      ? nativeModule.extendJourneyEta(journeyId, extendMinutes)
+      : null;
+  },
+
+  confirmJourneyArrival(journeyId: string): NativeCoreStateSnapshot | null {
+    return nativeModule?.confirmJourneyArrival
+      ? nativeModule.confirmJourneyArrival(journeyId)
+      : null;
+  },
+
+  cancelJourney(journeyId: string): NativeCoreStateSnapshot | null {
+    return nativeModule?.cancelJourney ? nativeModule.cancelJourney(journeyId) : null;
   },
 
   subscribeToStateUpdates(listener: (snapshot: NativeCoreStateSnapshot) => void): () => void {

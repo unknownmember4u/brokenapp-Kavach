@@ -26,7 +26,9 @@ const envSchema = z.object({
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1_000).default(20),
   TILE_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10_000).default(600),
   TILES_DIR: z.string().min(1).optional(),
-  TILES_REGIONS_FILE: z.string().min(1).optional()
+  TILES_REGIONS_FILE: z.string().min(1).optional(),
+  GEOCODER_BASE_URL: z.string().url().default("https://nominatim.openstreetmap.org"),
+  GEOCODER_USER_AGENT: z.string().min(3).default("KAVACH-Safety-Backend/1.0 (self-hosted)")
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

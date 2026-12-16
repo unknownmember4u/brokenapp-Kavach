@@ -3,6 +3,8 @@ package com.kavach.core.sync
 import com.kavach.core.auth.NativeTokenStore
 import com.kavach.core.auth.StoredAuthSession
 import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.db.OutboxItemEntity
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.Instant
@@ -37,12 +39,24 @@ interface SyncTransport {
     baseUrl: String,
     accessToken: String
   ): HttpTransportResponse
+
+  fun sendOutboxRequest(
+    method: String,
+    url: String,
+    accessToken: String,
+    idempotencyKey: String,
+    jsonBody: String
+  ): HttpTransportResponse = HttpTransportResponse(501, "")
 }
 
 interface SyncOutboxStore {
   fun getUnsyncedLocations(limit: Int): List<LocationRecordEntity>
   fun markLocationsSynced(ids: List<String>)
   fun markLocationsPermanentlyFailed(ids: List<String>)
+  fun getReadyOutboxItems(nowElapsedMs: Long, nowWallMs: Long, limit: Int): List<OutboxItemEntity> = emptyList()
+  fun markOutboxSynced(id: String) {}
+  fun markOutboxFailed(id: String) {}
+  fun markOutboxRetry(id: String, retryCount: Int, nextAttemptAtElapsedMs: Long) {}
   fun getRetryState(key: String): SyncRetryState
   fun saveRetryState(key: String, state: SyncRetryState)
   fun recordLastSyncWallMs(wallMs: Long, elapsedMs: Long)
@@ -108,8 +122,13 @@ class SyncEngine(
     }
 
     val pending = outboxStore.getUnsyncedLocations(batchSize.coerceIn(1, 100))
+    val outboxResult = syncJourneyOutbox(session)
     if (pending.isEmpty()) {
-      return SyncOutcome.NothingToSync
+      return if (outboxResult > 0) {
+        SyncOutcome.Synced(outboxResult, 0, 0, null)
+      } else {
+        SyncOutcome.NothingToSync
+      }
     }
 
     // Proactively refresh if access token expires within 60 seconds
@@ -189,6 +208,64 @@ class SyncEngine(
       429, in 500..599 -> scheduleTransientRetry(retryState, "HTTP_${response.statusCode}")
       else -> scheduleTransientRetry(retryState, "HTTP_${response.statusCode}")
     }
+  }
+
+  private fun syncJourneyOutbox(initialSession: StoredAuthSession): Int {
+    var session = initialSession
+    val nowElapsed = clock.elapsedRealtimeMs()
+    val nowWall = clock.wallClockMs()
+    val items = outboxStore.getReadyOutboxItems(nowElapsed, nowWall, 25)
+    var syncedCount = 0
+
+    for (item in items) {
+      if (!item.type.startsWith("journey.")) continue
+      val parsed = try {
+        JSONObject(item.payload)
+      } catch (_: Throwable) {
+        outboxStore.markOutboxFailed(item.id)
+        continue
+      }
+      val method = parsed.optString("method", "POST")
+      val apiPath = parsed.optString("path", "")
+      val body = parsed.optJSONObject("body")?.toString() ?: "{}"
+      if (apiPath.isBlank()) {
+        outboxStore.markOutboxFailed(item.id)
+        continue
+      }
+
+      val url = "${session.baseUrl.trimEnd('/')}$apiPath"
+      var resp = try {
+        transport.sendOutboxRequest(method, url, session.accessToken, item.id, body)
+      } catch (_: IOException) {
+        val delayMs = min(maxBackoffMs, (baseBackoffMs * 2.0.pow(item.retryCount)).toLong())
+        outboxStore.markOutboxRetry(item.id, item.retryCount + 1, nowElapsed + delayMs)
+        break
+      }
+
+      if (resp.statusCode == 401) {
+        session = refreshSingleFlight(session) ?: break
+        resp = try {
+          transport.sendOutboxRequest(method, url, session.accessToken, item.id, body)
+        } catch (_: IOException) {
+          break
+        }
+      }
+
+      when (resp.statusCode) {
+        in 200..299, 409 -> {
+          outboxStore.markOutboxSynced(item.id)
+          syncedCount += 1
+        }
+        400, 404, 422 -> outboxStore.markOutboxFailed(item.id)
+        403 -> break
+        else -> {
+          val delayMs = min(maxBackoffMs, (baseBackoffMs * 2.0.pow(item.retryCount)).toLong())
+          outboxStore.markOutboxRetry(item.id, item.retryCount + 1, nowElapsed + delayMs)
+          break
+        }
+      }
+    }
+    return syncedCount
   }
 
   /**
