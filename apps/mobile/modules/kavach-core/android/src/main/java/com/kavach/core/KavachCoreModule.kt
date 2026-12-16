@@ -7,6 +7,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import com.kavach.core.auth.PublicSessionStatus
 import com.kavach.core.auth.StoredAuthSession
+import com.kavach.core.db.JourneyEntity
+import com.kavach.core.db.JourneyProgressEntity
+import com.kavach.core.db.SavedDestinationEntity
 import com.kavach.core.db.StorageEncryptionBenchmark
 import com.kavach.core.recovery.LocationWatchdogWorker
 import com.kavach.core.service.CoreRuntimeStateSnapshot
@@ -16,6 +19,7 @@ import com.kavach.core.sync.SyncWorker
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Local Expo Modules API native core for KAVACH.
@@ -337,6 +341,182 @@ class KavachCoreModule : Module() {
       }
       true
     }
+
+    Function("listSavedDestinations") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.listSavedDestinations().map { destToMap(it) }
+    }
+
+    Function("saveDestination") {
+      id: String?,
+      name: String,
+      address: String?,
+      latitude: Double,
+      longitude: Double,
+      geofenceRadiusM: Int,
+      preferredRouteMode: String,
+      category: String,
+      isDefault: Boolean ->
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val destId = if (id.isNullOrBlank()) UUID.randomUUID().toString() else id
+      val entity = SavedDestinationEntity(
+        id = destId,
+        name = name.trim(),
+        address = address?.trim()?.takeIf { it.isNotEmpty() },
+        latitude = latitude,
+        longitude = longitude,
+        geofenceRadiusM = geofenceRadiusM.coerceIn(25, 1000),
+        preferredRouteMode = preferredRouteMode,
+        updatedAtMs = System.currentTimeMillis(),
+        category = category,
+        isDefault = isDefault
+      )
+      runtime.dao.upsertSavedDestination(entity)
+      destToMap(entity)
+    }
+
+    Function("deleteDestination") { id: String ->
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.deleteSavedDestination(id)
+      true
+    }
+
+    Function("listRecentDestinations") {
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      runtime.dao.listRecentDestinations(10).map { recent ->
+        mapOf(
+          "id" to recent.id,
+          "name" to recent.name,
+          "address" to recent.address,
+          "latitude" to recent.latitude,
+          "longitude" to recent.longitude,
+          "geofenceRadiusM" to recent.geofenceRadiusM,
+          "preferredRouteMode" to recent.preferredRouteMode,
+          "lastUsedWallMs" to recent.lastUsedWallMs.toDouble()
+        )
+      }
+    }
+
+    Function("estimateOfflineRoute") {
+      originLat: Double,
+      originLng: Double,
+      destLat: Double,
+      destLng: Double,
+      mode: String ->
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val est = runtime.routingProvider.estimate(
+        originLat = originLat,
+        originLng = originLng,
+        destLat = destLat,
+        destLng = destLng,
+        mode = mode,
+        nowWallMs = System.currentTimeMillis()
+      )
+      mapOf(
+        "distanceMeters" to est.distanceMeters,
+        "durationSeconds" to est.durationSeconds.toDouble(),
+        "estimatedArrivalWallMs" to est.estimatedArrivalWallMs.toDouble(),
+        "routingSource" to est.routingSource,
+        "etaIsOffline" to est.etaIsOffline,
+        "confidence" to est.confidence,
+        "disclaimer" to est.disclaimer
+      )
+    }
+
+    Function("startJourney") {
+      destinationId: String?,
+      destinationName: String,
+      destLat: Double,
+      destLng: Double,
+      geofenceRadiusM: Int,
+      originLat: Double,
+      originLng: Double,
+      preferredRouteMode: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val nowElapsed = SystemClock.elapsedRealtime()
+      val nowWall = System.currentTimeMillis()
+      val journey = runtime.journeyMonitor.startJourney(
+        destinationId = destinationId,
+        destinationName = destinationName,
+        destLat = destLat,
+        destLng = destLng,
+        geofenceRadiusM = geofenceRadiusM,
+        originLat = originLat,
+        originLng = originLng,
+        preferredRouteMode = preferredRouteMode,
+        nowElapsedMs = nowElapsed,
+        nowWallMs = nowWall
+      )
+      runtime.geofenceHelper.registerDestinationHint(
+        journeyId = journey.id,
+        lat = journey.destLat,
+        lng = journey.destLng,
+        radiusMeters = journey.geofenceRadiusM
+      )
+      if (!runtime.dao.isLocationSharingEnabled()) {
+        runtime.dao.setLocationSharingEnabled(true, nowElapsed)
+      }
+      LocationWatchdogWorker.ensureScheduled(ctx)
+      LocationForegroundService.startFromUser(ctx)
+      if (runtime.tokenStore.getSession() != null) {
+        SyncWorker.enqueueImmediateSync(ctx)
+      }
+      runtime.emitIfAllowed(force = true)
+      snapshotToMap(runtime.buildSnapshot())
+    }
+
+    Function("extendJourneyEta") { journeyId: String, extendMinutes: Int ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      runtime.journeyMonitor.extendEta(
+        journeyId = journeyId,
+        extendMinutes = extendMinutes,
+        nowElapsedMs = SystemClock.elapsedRealtime(),
+        nowWallMs = System.currentTimeMillis()
+      )
+      if (runtime.tokenStore.getSession() != null) {
+        SyncWorker.enqueueImmediateSync(ctx)
+      }
+      runtime.emitIfAllowed(force = true)
+      snapshotToMap(runtime.buildSnapshot())
+    }
+
+    Function("confirmJourneyArrival") { journeyId: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val updated = runtime.journeyMonitor.confirmArrival(
+        journeyId = journeyId,
+        nowElapsedMs = SystemClock.elapsedRealtime(),
+        nowWallMs = System.currentTimeMillis()
+      )
+      if (updated != null) {
+        runtime.geofenceHelper.clearDestinationHint(updated.id)
+      }
+      if (runtime.tokenStore.getSession() != null) {
+        SyncWorker.enqueueImmediateSync(ctx)
+      }
+      runtime.emitIfAllowed(force = true)
+      snapshotToMap(runtime.buildSnapshot())
+    }
+
+    Function("cancelJourney") { journeyId: String ->
+      val ctx = requireContext()
+      val runtime = KavachCoreRuntime.getInstance(ctx)
+      val updated = runtime.journeyMonitor.cancelJourney(
+        journeyId = journeyId,
+        nowElapsedMs = SystemClock.elapsedRealtime(),
+        nowWallMs = System.currentTimeMillis()
+      )
+      if (updated != null) {
+        runtime.geofenceHelper.clearDestinationHint(updated.id)
+      }
+      if (runtime.tokenStore.getSession() != null) {
+        SyncWorker.enqueueImmediateSync(ctx)
+      }
+      runtime.emitIfAllowed(force = true)
+      snapshotToMap(runtime.buildSnapshot())
+    }
   }
 
   private fun requireContext() =
@@ -415,7 +595,60 @@ class KavachCoreModule : Module() {
           "elapsedRealtimeMs" to ev.elapsedRealtimeMs.toDouble(),
           "wallClockMs" to ev.wallClockMs.toDouble()
         )
-      }
+      },
+      "activeJourney" to snapshot.activeJourney?.let { journeyToMap(it) },
+      "activeJourneyProgress" to snapshot.activeJourneyProgress?.let { progressToMap(it) }
+    )
+  }
+
+  private fun destToMap(dest: SavedDestinationEntity): Map<String, Any?> {
+    return mapOf(
+      "id" to dest.id,
+      "name" to dest.name,
+      "address" to dest.address,
+      "latitude" to dest.latitude,
+      "longitude" to dest.longitude,
+      "geofenceRadiusM" to dest.geofenceRadiusM,
+      "preferredRouteMode" to dest.preferredRouteMode,
+      "updatedAtMs" to dest.updatedAtMs.toDouble(),
+      "category" to dest.category,
+      "isDefault" to dest.isDefault
+    )
+  }
+
+  private fun journeyToMap(j: JourneyEntity): Map<String, Any?> {
+    return mapOf(
+      "id" to j.id,
+      "destinationId" to j.destinationId,
+      "destinationName" to j.destinationName,
+      "destLat" to j.destLat,
+      "destLng" to j.destLng,
+      "geofenceRadiusM" to j.geofenceRadiusM,
+      "originLat" to j.originLat,
+      "originLng" to j.originLng,
+      "initialEtaMs" to j.initialEtaMs.toDouble(),
+      "currentEtaMs" to j.currentEtaMs.toDouble(),
+      "routingSource" to j.routingSource,
+      "etaIsOffline" to j.etaIsOffline,
+      "state" to j.state,
+      "startedElapsedMs" to j.startedElapsedMs.toDouble(),
+      "startedWallMs" to j.startedWallMs.toDouble(),
+      "completedWallMs" to j.completedWallMs?.toDouble(),
+      "preferredRouteMode" to j.preferredRouteMode,
+      "updatedWallMs" to j.updatedWallMs.toDouble()
+    )
+  }
+
+  private fun progressToMap(p: JourneyProgressEntity): Map<String, Any?> {
+    return mapOf(
+      "journeyId" to p.journeyId,
+      "distanceRemainingM" to p.distanceRemainingM,
+      "routeProgress" to p.routeProgress,
+      "movementState" to p.movementState,
+      "qualityState" to p.qualityState,
+      "connectivityState" to p.connectivityState,
+      "updatedElapsedMs" to p.updatedElapsedMs.toDouble(),
+      "updatedWallMs" to p.updatedWallMs.toDouble()
     )
   }
 

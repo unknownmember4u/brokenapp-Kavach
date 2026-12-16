@@ -8,17 +8,25 @@ import type {
 } from "@kavach/auth";
 import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@kavach/contacts";
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
+import type { JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
+import type { GeocodeCacheEntry } from "@kavach/routing";
 import type {
   AuditEventRecord,
+  DestinationCategory,
+  DestinationSearchResult,
   DeviceHealthSnapshot,
+  JourneyState,
+  JourneySummary,
   LocationRecord,
   PermissionScope,
+  RouteMode,
+  SavedDestination,
   TrustedContactSummary
 } from "@kavach/shared-types";
 import type { Redis } from "ioredis";
 import type { Pool, PoolClient } from "pg";
-import type { RepositoryBundle } from "./types.js";
+import type { RepositoryBundle, StoredIdempotencyRecord } from "./types.js";
 
 function toIso(val: Date | string): string {
   return val instanceof Date ? val.toISOString() : new Date(val).toISOString();
@@ -1376,6 +1384,465 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           createdAt: toIso(r.created_at),
           retiredAt: toNullableIso(r.retired_at)
         }));
+      }
+    },
+
+    journeyRepo: {
+      async findById(journeyId: string): Promise<JourneySummary | null> {
+        const res = await pool.query<{
+          id: string;
+          user_id: string;
+          destination_id: string | null;
+          destination_name: string;
+          destination_latitude: number;
+          destination_longitude: number;
+          geofence_radius_m: number;
+          origin_latitude: number;
+          origin_longitude: number;
+          initial_eta: Date | string;
+          current_eta: Date | string;
+          routing_source: string;
+          eta_is_offline: boolean;
+          state: JourneyState;
+          started_at: Date | string;
+          completed_at: Date | string | null;
+          preferred_route_mode: RouteMode;
+          updated_at: Date | string;
+        }>(
+          `SELECT id, user_id, destination_id, destination_name, destination_latitude,
+                  destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
+                  initial_eta, current_eta, routing_source, eta_is_offline, state,
+                  started_at, completed_at, preferred_route_mode, updated_at
+           FROM journeys WHERE id = $1`,
+          [journeyId]
+        );
+        const r = res.rows[0];
+        return r
+          ? {
+              id: r.id,
+              userId: r.user_id,
+              destinationId: r.destination_id,
+              destinationName: r.destination_name,
+              destinationLatitude: r.destination_latitude,
+              destinationLongitude: r.destination_longitude,
+              geofenceRadiusM: r.geofence_radius_m,
+              originLatitude: r.origin_latitude,
+              originLongitude: r.origin_longitude,
+              initialEta: toIso(r.initial_eta),
+              currentEta: toIso(r.current_eta),
+              routingSource: r.routing_source,
+              etaIsOffline: r.eta_is_offline,
+              state: r.state,
+              startedAt: toIso(r.started_at),
+              completedAt: toNullableIso(r.completed_at),
+              preferredRouteMode: r.preferred_route_mode,
+              updatedAt: toIso(r.updated_at)
+            }
+          : null;
+      },
+
+      async findActiveByUser(userId: string): Promise<JourneySummary | null> {
+        const res = await pool.query<{
+          id: string;
+          user_id: string;
+          destination_id: string | null;
+          destination_name: string;
+          destination_latitude: number;
+          destination_longitude: number;
+          geofence_radius_m: number;
+          origin_latitude: number;
+          origin_longitude: number;
+          initial_eta: Date | string;
+          current_eta: Date | string;
+          routing_source: string;
+          eta_is_offline: boolean;
+          state: JourneyState;
+          started_at: Date | string;
+          completed_at: Date | string | null;
+          preferred_route_mode: RouteMode;
+          updated_at: Date | string;
+        }>(
+          `SELECT id, user_id, destination_id, destination_name, destination_latitude,
+                  destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
+                  initial_eta, current_eta, routing_source, eta_is_offline, state,
+                  started_at, completed_at, preferred_route_mode, updated_at
+           FROM journeys
+           WHERE user_id = $1 AND state IN ('active', 'in_progress', 'delayed', 'interrupted')
+           ORDER BY started_at DESC
+           LIMIT 1`,
+          [userId]
+        );
+        const r = res.rows[0];
+        return r
+          ? {
+              id: r.id,
+              userId: r.user_id,
+              destinationId: r.destination_id,
+              destinationName: r.destination_name,
+              destinationLatitude: r.destination_latitude,
+              destinationLongitude: r.destination_longitude,
+              geofenceRadiusM: r.geofence_radius_m,
+              originLatitude: r.origin_latitude,
+              originLongitude: r.origin_longitude,
+              initialEta: toIso(r.initial_eta),
+              currentEta: toIso(r.current_eta),
+              routingSource: r.routing_source,
+              etaIsOffline: r.eta_is_offline,
+              state: r.state,
+              startedAt: toIso(r.started_at),
+              completedAt: toNullableIso(r.completed_at),
+              preferredRouteMode: r.preferred_route_mode,
+              updatedAt: toIso(r.updated_at)
+            }
+          : null;
+      },
+
+      async createJourney(
+        journey: JourneySummary,
+        initialEvent: JourneyEventRecord
+      ): Promise<JourneySummary> {
+        return withTransaction(pool, async (client) => {
+          await client.query(
+            `INSERT INTO journeys
+             (id, user_id, destination_id, destination_name, destination_latitude, destination_longitude,
+              geofence_radius_m, origin_latitude, origin_longitude, initial_eta, current_eta,
+              routing_source, eta_is_offline, state, started_at, completed_at, preferred_route_mode, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+            [
+              journey.id,
+              journey.userId,
+              journey.destinationId,
+              journey.destinationName,
+              journey.destinationLatitude,
+              journey.destinationLongitude,
+              journey.geofenceRadiusM,
+              journey.originLatitude,
+              journey.originLongitude,
+              journey.initialEta,
+              journey.currentEta,
+              journey.routingSource,
+              journey.etaIsOffline,
+              journey.state,
+              journey.startedAt,
+              journey.completedAt,
+              journey.preferredRouteMode ?? "driving",
+              journey.updatedAt ?? journey.startedAt
+            ]
+          );
+          await client.query(
+            `INSERT INTO journey_events (id, journey_id, event_type, event_payload, created_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5)`,
+            [
+              initialEvent.id,
+              initialEvent.journeyId,
+              initialEvent.eventType,
+              JSON.stringify(initialEvent.eventPayload),
+              initialEvent.createdAt
+            ]
+          );
+          return journey;
+        });
+      },
+
+      async updateJourney(
+        journeyId: string,
+        patch: {
+          currentEta?: string;
+          routingSource?: string;
+          etaIsOffline?: boolean;
+          state?: JourneyState;
+          completedAt?: string | null;
+          updatedAt: string;
+        },
+        event: JourneyEventRecord
+      ): Promise<JourneySummary> {
+        return withTransaction(pool, async (client) => {
+          const res = await client.query<{
+            id: string;
+            user_id: string;
+            destination_id: string | null;
+            destination_name: string;
+            destination_latitude: number;
+            destination_longitude: number;
+            geofence_radius_m: number;
+            origin_latitude: number;
+            origin_longitude: number;
+            initial_eta: Date | string;
+            current_eta: Date | string;
+            routing_source: string;
+            eta_is_offline: boolean;
+            state: JourneyState;
+            started_at: Date | string;
+            completed_at: Date | string | null;
+            preferred_route_mode: RouteMode;
+            updated_at: Date | string;
+          }>(
+            `UPDATE journeys
+             SET current_eta = COALESCE($2::timestamptz, current_eta),
+                 routing_source = COALESCE($3::text, routing_source),
+                 eta_is_offline = COALESCE($4::boolean, eta_is_offline),
+                 state = COALESCE($5::text, state),
+                 completed_at = CASE WHEN $6::boolean THEN $7::timestamptz ELSE completed_at END,
+                 updated_at = $8::timestamptz
+             WHERE id = $1
+             RETURNING id, user_id, destination_id, destination_name, destination_latitude,
+                       destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
+                       initial_eta, current_eta, routing_source, eta_is_offline, state,
+                       started_at, completed_at, preferred_route_mode, updated_at`,
+            [
+              journeyId,
+              patch.currentEta ?? null,
+              patch.routingSource ?? null,
+              patch.etaIsOffline ?? null,
+              patch.state ?? null,
+              patch.completedAt !== undefined,
+              patch.completedAt ?? null,
+              patch.updatedAt
+            ]
+          );
+          const r = res.rows[0];
+          if (!r) {
+            throw new Error(`Journey ${journeyId} not found`);
+          }
+          await client.query(
+            `INSERT INTO journey_events (id, journey_id, event_type, event_payload, created_at)
+             VALUES ($1, $2, $3, $4::jsonb, $5)`,
+            [
+              event.id,
+              event.journeyId,
+              event.eventType,
+              JSON.stringify(event.eventPayload),
+              event.createdAt
+            ]
+          );
+          return {
+            id: r.id,
+            userId: r.user_id,
+            destinationId: r.destination_id,
+            destinationName: r.destination_name,
+            destinationLatitude: r.destination_latitude,
+            destinationLongitude: r.destination_longitude,
+            geofenceRadiusM: r.geofence_radius_m,
+            originLatitude: r.origin_latitude,
+            originLongitude: r.origin_longitude,
+            initialEta: toIso(r.initial_eta),
+            currentEta: toIso(r.current_eta),
+            routingSource: r.routing_source,
+            etaIsOffline: r.eta_is_offline,
+            state: r.state,
+            startedAt: toIso(r.started_at),
+            completedAt: toNullableIso(r.completed_at),
+            preferredRouteMode: r.preferred_route_mode,
+            updatedAt: toIso(r.updated_at)
+          };
+        });
+      }
+    },
+
+    destinationRepo: {
+      async listByUser(userId: string): Promise<SavedDestination[]> {
+        const res = await pool.query<{
+          id: string;
+          user_id: string;
+          name: string;
+          address: string | null;
+          latitude: number;
+          longitude: number;
+          geofence_radius_m: number;
+          preferred_route_mode: RouteMode;
+          category: DestinationCategory;
+          is_default: boolean;
+          created_at: Date | string;
+          updated_at: Date | string;
+        }>(
+          `SELECT id, user_id, name, address, latitude, longitude, geofence_radius_m,
+                  preferred_route_mode, category, is_default, created_at, updated_at
+           FROM saved_destinations
+           WHERE user_id = $1
+           ORDER BY is_default DESC, updated_at DESC`,
+          [userId]
+        );
+        return res.rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          name: r.name,
+          address: r.address,
+          latitude: r.latitude,
+          longitude: r.longitude,
+          geofenceRadiusM: r.geofence_radius_m,
+          preferredRouteMode: r.preferred_route_mode,
+          category: r.category,
+          isDefault: r.is_default,
+          createdAt: toIso(r.created_at),
+          updatedAt: toIso(r.updated_at)
+        }));
+      },
+
+      async upsert(dest: SavedDestination): Promise<SavedDestination> {
+        const res = await pool.query<{
+          id: string;
+          user_id: string;
+          name: string;
+          address: string | null;
+          latitude: number;
+          longitude: number;
+          geofence_radius_m: number;
+          preferred_route_mode: RouteMode;
+          category: DestinationCategory;
+          is_default: boolean;
+          created_at: Date | string;
+          updated_at: Date | string;
+        }>(
+          `INSERT INTO saved_destinations
+           (id, user_id, name, address, latitude, longitude, geofence_radius_m,
+            preferred_route_mode, category, is_default, created_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ON CONFLICT (id) DO UPDATE
+           SET name = EXCLUDED.name,
+               address = EXCLUDED.address,
+               latitude = EXCLUDED.latitude,
+               longitude = EXCLUDED.longitude,
+               geofence_radius_m = EXCLUDED.geofence_radius_m,
+               preferred_route_mode = EXCLUDED.preferred_route_mode,
+               category = EXCLUDED.category,
+               is_default = EXCLUDED.is_default,
+               updated_at = EXCLUDED.updated_at
+           WHERE saved_destinations.user_id = EXCLUDED.user_id
+           RETURNING id, user_id, name, address, latitude, longitude, geofence_radius_m,
+                     preferred_route_mode, category, is_default, created_at, updated_at`,
+          [
+            dest.id,
+            dest.userId,
+            dest.name,
+            dest.address,
+            dest.latitude,
+            dest.longitude,
+            dest.geofenceRadiusM,
+            dest.preferredRouteMode,
+            dest.category,
+            dest.isDefault,
+            dest.createdAt,
+            dest.updatedAt
+          ]
+        );
+        const r = res.rows[0];
+        if (!r) {
+          throw new Error(`Destination ${dest.id} upsert failed or ownership mismatch`);
+        }
+        return {
+          id: r.id,
+          userId: r.user_id,
+          name: r.name,
+          address: r.address,
+          latitude: r.latitude,
+          longitude: r.longitude,
+          geofenceRadiusM: r.geofence_radius_m,
+          preferredRouteMode: r.preferred_route_mode,
+          category: r.category,
+          isDefault: r.is_default,
+          createdAt: toIso(r.created_at),
+          updatedAt: toIso(r.updated_at)
+        };
+      },
+
+      async deleteById(userId: string, destinationId: string): Promise<boolean> {
+        const res = await pool.query(
+          `DELETE FROM saved_destinations WHERE id = $1 AND user_id = $2`,
+          [destinationId, userId]
+        );
+        return (res.rowCount ?? 0) > 0;
+      }
+    },
+
+    geocodeCacheRepo: {
+      async get(queryKey: string, nowMs: number): Promise<GeocodeCacheEntry | null> {
+        const res = await pool.query<{
+          provider: string;
+          attribution: string;
+          results_json: DestinationSearchResult[];
+          expires_at: Date | string;
+        }>(
+          `SELECT provider, attribution, results_json, expires_at
+           FROM geocode_cache
+           WHERE query_key = $1 AND expires_at > $2::timestamptz`,
+          [queryKey, new Date(nowMs).toISOString()]
+        );
+        const r = res.rows[0];
+        if (!r) return null;
+        return {
+          provider: r.provider,
+          attribution: r.attribution,
+          results: r.results_json,
+          expiresAtMs: Date.parse(toIso(r.expires_at))
+        };
+      },
+
+      async set(queryKey: string, entry: GeocodeCacheEntry): Promise<void> {
+        await pool.query(
+          `INSERT INTO geocode_cache (query_key, provider, attribution, results_json, cached_at, expires_at)
+           VALUES ($1, $2, $3, $4::jsonb, NOW(), $5::timestamptz)
+           ON CONFLICT (query_key) DO UPDATE
+           SET provider = EXCLUDED.provider,
+               attribution = EXCLUDED.attribution,
+               results_json = EXCLUDED.results_json,
+               cached_at = NOW(),
+               expires_at = EXCLUDED.expires_at`,
+          [
+            queryKey,
+            entry.provider,
+            entry.attribution,
+            JSON.stringify(entry.results),
+            new Date(entry.expiresAtMs).toISOString()
+          ]
+        );
+      }
+    },
+
+    idempotencyRepo: {
+      async get(
+        userId: string,
+        method: string,
+        path: string,
+        idempotencyKey: string
+      ): Promise<StoredIdempotencyRecord | null> {
+        const res = await pool.query<{
+          request_hash: string;
+          response_status: number;
+          response_body: unknown;
+        }>(
+          `SELECT request_hash, response_status, response_body
+           FROM idempotency_keys
+           WHERE user_id = $1 AND method = $2 AND path = $3 AND idempotency_key = $4
+             AND expires_at > NOW()`,
+          [userId, method, path, idempotencyKey]
+        );
+        const r = res.rows[0];
+        return r
+          ? {
+              requestHash: r.request_hash,
+              responseStatus: r.response_status,
+              responseBody: r.response_body
+            }
+          : null;
+      },
+
+      async save(params): Promise<void> {
+        await pool.query(
+          `INSERT INTO idempotency_keys
+           (idempotency_key, user_id, method, path, request_hash, response_status, response_body, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::timestamptz)
+           ON CONFLICT (user_id, method, path, idempotency_key) DO NOTHING`,
+          [
+            params.idempotencyKey,
+            params.userId,
+            params.method,
+            params.path,
+            params.requestHash,
+            params.responseStatus,
+            JSON.stringify(params.responseBody),
+            params.expiresAt
+          ]
+        );
       }
     }
   };

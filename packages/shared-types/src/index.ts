@@ -87,6 +87,52 @@ export interface PaginationMeta {
   hasMore: boolean;
 }
 
+export type RouteMode = "walking" | "driving" | "transit";
+export type DestinationCategory = "home" | "college" | "work" | "custom";
+
+export interface SavedDestination {
+  id: string;
+  userId: string;
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  geofenceRadiusM: number;
+  preferredRouteMode: RouteMode;
+  category: DestinationCategory;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DestinationSearchResult {
+  placeId: string;
+  name: string;
+  displayName: string;
+  latitude: number;
+  longitude: number;
+  category: string | null;
+  provider: string;
+  attribution: string;
+}
+
+export interface RoutingEstimate {
+  durationSeconds: number;
+  distanceMeters: number;
+  estimatedArrival: string;
+  routingSource: string;
+  etaIsOffline: boolean;
+  confidence: "high" | "moderate" | "approximate";
+  calculatedAt: string;
+}
+
+export interface RoutingProviderStatus {
+  provider: string;
+  available: boolean;
+  trafficAware: boolean;
+  checkedAt: string;
+}
+
 export interface JourneySummary {
   id: string;
   userId: string;
@@ -104,6 +150,8 @@ export interface JourneySummary {
   state: JourneyState;
   startedAt: string;
   completedAt: string | null;
+  preferredRouteMode?: RouteMode;
+  updatedAt?: string;
 }
 
 export interface EmergencyEvent {

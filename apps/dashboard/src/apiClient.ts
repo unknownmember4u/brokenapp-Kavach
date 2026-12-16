@@ -1,5 +1,6 @@
 import {
   classifyHorizontalAccuracy,
+  type JourneySummary,
   type LocationRecord,
   type TrustedContactSummary,
   type UserRole
@@ -254,6 +255,20 @@ export class KavachDashboardClient {
     return this.authorizedFetch<LatestLocationView>(`/api/v1/locations/latest${query}`, {
       method: "GET"
     });
+  }
+
+  async getActiveJourney(subjectUserId?: string): Promise<JourneySummary | null> {
+    const query = subjectUserId ? `?subjectUserId=${encodeURIComponent(subjectUserId)}` : "";
+    try {
+      return await this.authorizedFetch<JourneySummary>(`/api/v1/journeys/active${query}`, {
+        method: "GET"
+      });
+    } catch (err) {
+      if (err instanceof DashboardApiError && err.status === 404) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   async authorizedFetch<T>(path: string, init: RequestInit): Promise<T> {

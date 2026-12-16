@@ -8,14 +8,19 @@ import type {
 } from "@kavach/auth";
 import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@kavach/contacts";
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
+import { isActiveJourneyState, type JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
+import type { GeocodeCacheEntry } from "@kavach/routing";
 import type {
   AuditEventRecord,
   DeviceHealthSnapshot,
+  JourneyState,
+  JourneySummary,
   LocationRecord,
+  SavedDestination,
   TrustedContactSummary
 } from "@kavach/shared-types";
-import type { RepositoryBundle } from "./types.js";
+import type { RepositoryBundle, StoredIdempotencyRecord } from "./types.js";
 
 /**
  * Concurrency-safe in-memory store mirroring PostgreSQL constraints
@@ -45,6 +50,14 @@ export class MemoryStore {
   private readonly healthSnapshots = new Map<string, DeviceHealthSnapshot>();
   private readonly auditEvents: AuditEventRecord[] = [];
   private readonly signingKeys = new Map<string, SigningKeyRecord>();
+  private readonly journeys = new Map<string, JourneySummary>();
+  private readonly journeyEvents: JourneyEventRecord[] = [];
+  private readonly savedDestinations = new Map<string, SavedDestination>();
+  private readonly geocodeCache = new Map<string, GeocodeCacheEntry>();
+  private readonly idempotencyRecords = new Map<
+    string,
+    StoredIdempotencyRecord & { expiresAtMs: number }
+  >();
 
   async close(): Promise<void> {
     // No external resources to close
@@ -553,6 +566,146 @@ export class MemoryStore {
       .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
     return matching[0] ? { ...matching[0] } : null;
   }
+
+  // --- Journeys ---
+  async findJourneyById(journeyId: string): Promise<JourneySummary | null> {
+    const found = this.journeys.get(journeyId);
+    return found ? { ...found } : null;
+  }
+
+  async findActiveJourneyByUser(userId: string): Promise<JourneySummary | null> {
+    const active = Array.from(this.journeys.values())
+      .filter((j) => j.userId === userId && isActiveJourneyState(j.state))
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+    return active[0] ? { ...active[0] } : null;
+  }
+
+  async createJourney(
+    journey: JourneySummary,
+    initialEvent: JourneyEventRecord
+  ): Promise<JourneySummary> {
+    this.journeys.set(journey.id, { ...journey });
+    this.journeyEvents.push({ ...initialEvent, eventPayload: { ...initialEvent.eventPayload } });
+    return { ...journey };
+  }
+
+  async updateJourney(
+    journeyId: string,
+    patch: {
+      currentEta?: string;
+      routingSource?: string;
+      etaIsOffline?: boolean;
+      state?: JourneyState;
+      completedAt?: string | null;
+      updatedAt: string;
+    },
+    event: JourneyEventRecord
+  ): Promise<JourneySummary> {
+    const existing = this.journeys.get(journeyId);
+    if (!existing) {
+      throw new Error(`Journey ${journeyId} not found`);
+    }
+    const updated: JourneySummary = {
+      ...existing,
+      ...(patch.currentEta !== undefined ? { currentEta: patch.currentEta } : {}),
+      ...(patch.routingSource !== undefined ? { routingSource: patch.routingSource } : {}),
+      ...(patch.etaIsOffline !== undefined ? { etaIsOffline: patch.etaIsOffline } : {}),
+      ...(patch.state !== undefined ? { state: patch.state } : {}),
+      ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
+      updatedAt: patch.updatedAt
+    };
+    this.journeys.set(journeyId, updated);
+    this.journeyEvents.push({ ...event, eventPayload: { ...event.eventPayload } });
+    return { ...updated };
+  }
+
+  // --- Destinations ---
+  async listSavedDestinationsByUser(userId: string): Promise<SavedDestination[]> {
+    return Array.from(this.savedDestinations.values())
+      .filter((d) => d.userId === userId)
+      .sort((a, b) => {
+        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+        return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+      })
+      .map((d) => ({ ...d }));
+  }
+
+  async upsertSavedDestination(dest: SavedDestination): Promise<SavedDestination> {
+    const prev = this.savedDestinations.get(dest.id);
+    const saved: SavedDestination = {
+      ...dest,
+      createdAt: prev?.createdAt ?? dest.createdAt
+    };
+    this.savedDestinations.set(saved.id, saved);
+    return { ...saved };
+  }
+
+  async deleteSavedDestination(userId: string, destinationId: string): Promise<boolean> {
+    const existing = this.savedDestinations.get(destinationId);
+    if (!existing || existing.userId !== userId) return false;
+    return this.savedDestinations.delete(destinationId);
+  }
+
+  // --- Geocode Cache ---
+  async getCachedGeocode(queryKey: string, nowMs: number): Promise<GeocodeCacheEntry | null> {
+    const entry = this.geocodeCache.get(queryKey);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= nowMs) {
+      this.geocodeCache.delete(queryKey);
+      return null;
+    }
+    return {
+      ...entry,
+      results: entry.results.map((r) => ({ ...r }))
+    };
+  }
+
+  async setCachedGeocode(queryKey: string, entry: GeocodeCacheEntry): Promise<void> {
+    this.geocodeCache.set(queryKey, {
+      ...entry,
+      results: entry.results.map((r) => ({ ...r }))
+    });
+  }
+
+  // --- Idempotency Keys ---
+  async getIdempotencyRecord(
+    userId: string,
+    method: string,
+    path: string,
+    idempotencyKey: string
+  ): Promise<StoredIdempotencyRecord | null> {
+    const composite = `${userId}|${method}|${path}|${idempotencyKey}`;
+    const found = this.idempotencyRecords.get(composite);
+    if (!found) return null;
+    if (found.expiresAtMs <= Date.now()) {
+      this.idempotencyRecords.delete(composite);
+      return null;
+    }
+    return {
+      requestHash: found.requestHash,
+      responseStatus: found.responseStatus,
+      responseBody: found.responseBody
+    };
+  }
+
+  async saveIdempotencyRecord(params: {
+    userId: string;
+    method: string;
+    path: string;
+    idempotencyKey: string;
+    requestHash: string;
+    responseStatus: number;
+    responseBody: unknown;
+    expiresAt: string;
+  }): Promise<void> {
+    const composite = `${params.userId}|${params.method}|${params.path}|${params.idempotencyKey}`;
+    this.idempotencyRecords.set(composite, {
+      requestHash: params.requestHash,
+      responseStatus: params.responseStatus,
+      responseBody: params.responseBody,
+      expiresAtMs: Date.parse(params.expiresAt)
+    });
+  }
 }
 
 /**
@@ -590,6 +743,25 @@ export function createMemoryRepositoryBundle(
     healthRepo: {
       insertHeartbeatIdempotent: (snapshot) => store.insertHeartbeatIdempotent(snapshot),
       findLatestByUser: (userId) => store.findLatestByUserHealth(userId)
+    },
+    journeyRepo: {
+      findById: (journeyId) => store.findJourneyById(journeyId),
+      findActiveByUser: (userId) => store.findActiveJourneyByUser(userId),
+      createJourney: (journey, initialEvent) => store.createJourney(journey, initialEvent),
+      updateJourney: (journeyId, patch, event) => store.updateJourney(journeyId, patch, event)
+    },
+    destinationRepo: {
+      listByUser: (userId) => store.listSavedDestinationsByUser(userId),
+      upsert: (dest) => store.upsertSavedDestination(dest),
+      deleteById: (userId, destinationId) => store.deleteSavedDestination(userId, destinationId)
+    },
+    geocodeCacheRepo: {
+      get: (queryKey, nowMs) => store.getCachedGeocode(queryKey, nowMs),
+      set: (queryKey, entry) => store.setCachedGeocode(queryKey, entry)
+    },
+    idempotencyRepo: {
+      get: (userId, method, path, key) => store.getIdempotencyRecord(userId, method, path, key),
+      save: (params) => store.saveIdempotencyRecord(params)
     },
     deviceLookup: store,
     relationshipLookup: store,

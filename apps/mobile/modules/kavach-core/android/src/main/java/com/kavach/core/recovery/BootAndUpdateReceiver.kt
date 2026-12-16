@@ -19,15 +19,21 @@ class BootAndUpdateReceiver : BroadcastReceiver() {
     val triggerSource = when (action) {
       Intent.ACTION_BOOT_COMPLETED -> "boot_completed"
       Intent.ACTION_MY_PACKAGE_REPLACED -> "my_package_replaced"
+      Intent.ACTION_TIME_CHANGED -> "clock_changed"
+      Intent.ACTION_TIMEZONE_CHANGED -> "timezone_changed"
       else -> return
     }
 
     val appCtx = context.applicationContext
     val runtime = KavachCoreRuntime.getInstance(appCtx)
-    val sharingEnabled = runtime.dao.isLocationSharingEnabled()
-    val journeyId = runtime.dao.getActiveJourneyId()
     val nowElapsed = SystemClock.elapsedRealtime()
     val nowWall = System.currentTimeMillis()
+    val recoveredJourney = runtime.journeyRecoveryManager.recover(triggerSource, nowElapsed, nowWall)
+    if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) {
+      return
+    }
+    val sharingEnabled = runtime.dao.isLocationSharingEnabled()
+    val journeyId = recoveredJourney?.id ?: runtime.dao.getActiveJourneyId()
 
     if (!sharingEnabled) {
       runtime.dao.insertRecoveryEvent(

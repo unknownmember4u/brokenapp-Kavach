@@ -278,6 +278,67 @@ export const journeyStateSchema = z.enum([
   "interrupted"
 ]);
 
+export const routeModeSchema = z.enum(["driving", "walking", "transit"]);
+
+export const destinationCategorySchema = z.enum(["home", "college", "work", "custom"]);
+
+export const savedDestinationCreateSchema = z.object({
+  id: uuidSchema.optional(),
+  name: z.string().trim().min(1).max(120),
+  address: z.string().trim().max(300).nullable().default(null),
+  latitude: latitudeSchema,
+  longitude: longitudeSchema,
+  geofenceRadiusM: z.number().int().min(25).max(1000).default(150),
+  preferredRouteMode: routeModeSchema.default("driving"),
+  category: destinationCategorySchema.default("custom"),
+  isDefault: z.boolean().default(false)
+});
+
+export const savedDestinationSchema = z.object({
+  id: uuidSchema,
+  userId: uuidSchema,
+  name: z.string(),
+  address: z.string().nullable(),
+  latitude: latitudeSchema,
+  longitude: longitudeSchema,
+  geofenceRadiusM: z.number().int().min(25).max(1000),
+  preferredRouteMode: routeModeSchema,
+  category: destinationCategorySchema,
+  isDefault: z.boolean(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema
+});
+
+export const savedDestinationListResponseSchema = z.object({
+  destinations: z.array(savedDestinationSchema)
+});
+
+export const destinationSearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(120),
+  lat: z.coerce.number().finite().min(-90).max(90).optional(),
+  lng: z.coerce.number().finite().min(-180).max(180).optional(),
+  limit: z.coerce.number().int().min(1).max(10).default(5)
+});
+
+export const destinationSearchResultSchema = z.object({
+  placeId: z.string().min(1),
+  name: z.string().min(1),
+  displayName: z.string().min(1),
+  latitude: latitudeSchema,
+  longitude: longitudeSchema,
+  category: z.string().nullable(),
+  provider: z.string().min(1),
+  attribution: z.string().min(1)
+});
+
+export const destinationSearchResponseSchema = z.object({
+  query: z.string(),
+  provider: z.string(),
+  attribution: z.string(),
+  cached: z.boolean(),
+  results: z.array(destinationSearchResultSchema)
+});
+
 export const journeyCreateSchema = z.object({
   id: uuidV7Schema,
   destinationId: uuidSchema.nullable().default(null),
@@ -289,7 +350,8 @@ export const journeyCreateSchema = z.object({
   originLongitude: longitudeSchema,
   initialEta: isoTimestampSchema,
   routingSource: z.string().trim().min(1).max(60),
-  etaIsOffline: z.boolean()
+  etaIsOffline: z.boolean(),
+  preferredRouteMode: routeModeSchema.optional()
 });
 
 export const journeyPatchSchema = z.object({
@@ -320,7 +382,9 @@ export const journeySummarySchema = z.object({
   etaIsOffline: z.boolean(),
   state: journeyStateSchema,
   startedAt: isoTimestampSchema,
-  completedAt: isoTimestampSchema.nullable()
+  completedAt: isoTimestampSchema.nullable(),
+  preferredRouteMode: routeModeSchema.optional(),
+  updatedAt: isoTimestampSchema.optional()
 });
 
 export const routingEstimateRequestSchema = z.object({

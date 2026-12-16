@@ -2,6 +2,7 @@ package com.kavach.core.sync
 
 import com.kavach.core.db.KavachDatabaseDao
 import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.db.OutboxItemEntity
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -71,6 +72,31 @@ class HttpSyncTransport(
     }
   }
 
+  override fun sendOutboxRequest(
+    method: String,
+    url: String,
+    accessToken: String,
+    idempotencyKey: String,
+    jsonBody: String
+  ): HttpTransportResponse {
+    val conn = (URL(url).openConnection() as HttpURLConnection)
+    return try {
+      conn.requestMethod = method
+      conn.connectTimeout = connectTimeoutMs
+      conn.readTimeout = readTimeoutMs
+      conn.doOutput = true
+      conn.setRequestProperty("Content-Type", "application/json")
+      conn.setRequestProperty("Authorization", "Bearer $accessToken")
+      conn.setRequestProperty("Idempotency-Key", idempotencyKey)
+      conn.outputStream.use { os ->
+        os.write(jsonBody.toByteArray(Charsets.UTF_8))
+      }
+      readResponse(conn)
+    } finally {
+      conn.disconnect()
+    }
+  }
+
   fun postJson(url: String, accessToken: String?, jsonBody: String): HttpTransportResponse {
     val conn = (URL(url).openConnection() as HttpURLConnection)
     return try {
@@ -118,6 +144,26 @@ class DaoSyncOutboxStore(
 
   override fun markLocationsPermanentlyFailed(ids: List<String>) {
     dao.markLocationsSyncStatus(ids, -1)
+  }
+
+  override fun getReadyOutboxItems(
+    nowElapsedMs: Long,
+    nowWallMs: Long,
+    limit: Int
+  ): List<OutboxItemEntity> {
+    return dao.getReadyOutboxItems(nowElapsedMs, nowWallMs, limit)
+  }
+
+  override fun markOutboxSynced(id: String) {
+    dao.markOutboxStatus(id, "synced")
+  }
+
+  override fun markOutboxFailed(id: String) {
+    dao.markOutboxStatus(id, "failed")
+  }
+
+  override fun markOutboxRetry(id: String, retryCount: Int, nextAttemptAtElapsedMs: Long) {
+    dao.markOutboxRetry(id, retryCount, nextAttemptAtElapsedMs)
   }
 
   override fun getRetryState(key: String): SyncRetryState {

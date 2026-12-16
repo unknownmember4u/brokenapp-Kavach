@@ -1,7 +1,12 @@
 import type { ServerResponse } from "node:http";
 import type { AccessScope, AuthenticatedActor, AuthorizationGuard } from "@kavach/auth";
 import type { LocationResponseItem } from "@kavach/location";
-import type { DeviceHealthSnapshot, PresenceSnapshot, SseEventType } from "@kavach/shared-types";
+import type {
+  DeviceHealthSnapshot,
+  JourneySummary,
+  PresenceSnapshot,
+  SseEventType
+} from "@kavach/shared-types";
 
 interface BufferedSseEvent {
   seq: number;
@@ -157,6 +162,16 @@ export class SseHub {
       seq,
       event: "journey.updated",
       data: payload,
+      critical: false
+    });
+  }
+
+  async publishJourneyUpdated(subjectUserId: string, journey: JourneySummary): Promise<void> {
+    const seq = this.recordHistory(subjectUserId, "journey.updated", "journeyStatus", journey);
+    await this.broadcast(subjectUserId, "journeyStatus", {
+      seq,
+      event: "journey.updated",
+      data: journey,
       critical: false
     });
   }

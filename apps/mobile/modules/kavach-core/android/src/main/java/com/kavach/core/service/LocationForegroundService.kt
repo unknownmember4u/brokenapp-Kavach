@@ -135,6 +135,11 @@ class LocationForegroundService : Service() {
 
     if (intent == null) {
       recordRecovery("service_start_sticky", "restored", "Service restarted by Android OS")
+      runtime.journeyRecoveryManager.recover(
+        triggerSource = "service_start_sticky",
+        nowElapsedMs = SystemClock.elapsedRealtime(),
+        nowWallMs = System.currentTimeMillis()
+      )
     }
 
     sigMotion.start {
@@ -204,6 +209,23 @@ class LocationForegroundService : Service() {
           pinnedByEmergency = false
         )
       )
+    }
+
+    val previousJourneyState = runtime.dao.getActiveJourney()?.state
+    val updatedJourney = runtime.journeyMonitor.onLocationFix(
+      fix = processed,
+      health = health,
+      nowElapsedMs = nowElapsed,
+      nowWallMs = rawFix.wallClockMs
+    )
+    if (updatedJourney != null &&
+      updatedJourney.state != previousJourneyState &&
+      com.kavach.core.journey.JourneyState.fromWireName(updatedJourney.state).isTerminal
+    ) {
+      runtime.geofenceHelper.clearDestinationHint(updatedJourney.id)
+    }
+
+    if (processed.persistRecord || (updatedJourney != null && updatedJourney.state != previousJourneyState)) {
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(applicationContext)
       }

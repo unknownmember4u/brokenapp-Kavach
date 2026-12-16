@@ -153,4 +153,75 @@ object KavachSqlStatements {
       LIMIT ?
     )
   """
+
+  const val UPSERT_SAVED_DESTINATION = """
+    INSERT INTO saved_destinations (
+      id, name, address, latitude, longitude, geofence_radius_m,
+      preferred_route_mode, updated_at_ms, category, is_default
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      address = excluded.address,
+      latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      geofence_radius_m = excluded.geofence_radius_m,
+      preferred_route_mode = excluded.preferred_route_mode,
+      updated_at_ms = excluded.updated_at_ms,
+      category = excluded.category,
+      is_default = excluded.is_default
+  """
+
+  const val UPSERT_RECENT_DESTINATION = """
+    INSERT INTO recent_destinations (
+      id, name, address, latitude, longitude, geofence_radius_m,
+      preferred_route_mode, last_used_wall_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      address = excluded.address,
+      latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      geofence_radius_m = excluded.geofence_radius_m,
+      preferred_route_mode = excluded.preferred_route_mode,
+      last_used_wall_ms = excluded.last_used_wall_ms
+  """
+
+  const val DELETE_EXCESS_RECENT_DESTINATIONS = """
+    DELETE FROM recent_destinations
+    WHERE id NOT IN (
+      SELECT id FROM recent_destinations
+      ORDER BY last_used_wall_ms DESC
+      LIMIT 25
+    )
+  """
+
+  const val INSERT_JOURNEY = """
+    INSERT INTO journeys (
+      id, destination_id, destination_name, dest_lat, dest_lng, geofence_radius_m,
+      origin_lat, origin_lng, initial_eta_ms, current_eta_ms, routing_source,
+      eta_is_offline, state, started_elapsed_ms, started_wall_ms, completed_wall_ms,
+      preferred_route_mode, updated_wall_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val INSERT_JOURNEY_EVENT = """
+    INSERT OR IGNORE INTO journey_events (
+      id, journey_id, event_type, payload_json, created_elapsed_ms, created_wall_ms, synced
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val UPSERT_JOURNEY_PROGRESS = """
+    INSERT INTO journey_progress (
+      journey_id, distance_remaining_m, route_progress, movement_state,
+      quality_state, connectivity_state, updated_elapsed_ms, updated_wall_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(journey_id) DO UPDATE SET
+      distance_remaining_m = excluded.distance_remaining_m,
+      route_progress = excluded.route_progress,
+      movement_state = excluded.movement_state,
+      quality_state = excluded.quality_state,
+      connectivity_state = excluded.connectivity_state,
+      updated_elapsed_ms = excluded.updated_elapsed_ms,
+      updated_wall_ms = excluded.updated_wall_ms
+  """
 }

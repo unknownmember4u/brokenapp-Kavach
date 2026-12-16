@@ -5,6 +5,8 @@ import type { NativeCoreStateSnapshot } from "../../modules/kavach-core";
 interface HomeDashboardScreenProps {
   snapshot: NativeCoreStateSnapshot;
   onToggleSharing: (enabled: boolean) => void;
+  onOpenJourneySetup: () => void;
+  onOpenActiveJourney: () => void;
   onOpenLiveMap: () => void;
   onOpenOfflineMaps: () => void;
   onOpenDiagnostics: () => void;
@@ -15,6 +17,8 @@ interface HomeDashboardScreenProps {
 export function HomeDashboardScreen({
   snapshot,
   onToggleSharing,
+  onOpenJourneySetup,
+  onOpenActiveJourney,
   onOpenLiveMap,
   onOpenOfflineMaps,
   onOpenDiagnostics,
@@ -98,6 +102,47 @@ export function HomeDashboardScreen({
           </Pressable>
         </View>
       )}
+
+      <View testID="home-journey-summary-card" style={styles.card}>
+        <Text style={styles.cardTitle}>Journey Summary</Text>
+        {snapshot.activeJourney ? (
+          <>
+            <Text style={styles.value}>
+              {snapshot.activeJourney.destinationName} ({snapshot.activeJourney.state.toUpperCase()}
+              )
+            </Text>
+            <Text style={styles.meta}>
+              ETA:{" "}
+              {new Date(snapshot.activeJourney.currentEtaMs).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit"
+              })}{" "}
+              · {snapshot.activeJourney.etaIsOffline ? "Offline Approx ETA" : "Live Route ETA"}
+              {snapshot.activeJourneyProgress
+                ? ` · ${Math.round(snapshot.activeJourneyProgress.distanceRemainingM)} m left`
+                : ""}
+            </Text>
+            <Pressable
+              testID="open-active-journey-btn"
+              style={styles.navBtn}
+              onPress={onOpenActiveJourney}
+            >
+              <Text style={styles.navBtnText}>Open Active Journey</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <Text style={styles.meta}>No active journey right now.</Text>
+            <Pressable
+              testID="open-journey-setup-btn"
+              style={styles.navBtn}
+              onPress={onOpenJourneySetup}
+            >
+              <Text style={styles.navBtnText}>Start Destination Journey</Text>
+            </Pressable>
+          </>
+        )}
+      </View>
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Latest Local Fix (SQLite-Persisted)</Text>

@@ -14,6 +14,7 @@ import {
   contactInvitationAcceptSchema,
   contactInvitationCreateResponseSchema,
   contactInvitationCreateSchema,
+  destinationSearchResponseSchema,
   deviceHealthHeartbeatSchema,
   deviceHeartbeatSchema,
   deviceMetadataSchema,
@@ -38,6 +39,9 @@ import {
   routingEstimateRequestSchema,
   routingEstimateResponseSchema,
   routingProviderStatusSchema,
+  savedDestinationCreateSchema,
+  savedDestinationListResponseSchema,
+  savedDestinationSchema,
   trustedContactListResponseSchema,
   trustedContactSummarySchema,
   userProfileSchema
@@ -99,6 +103,10 @@ export const OPENAPI_SCHEMA_REGISTRY = {
   JourneyPatchRequest: journeyPatchSchema,
   JourneyAcknowledgeRequest: journeyAcknowledgeSchema,
   JourneySummary: journeySummarySchema,
+  SavedDestinationCreateRequest: savedDestinationCreateSchema,
+  SavedDestination: savedDestinationSchema,
+  SavedDestinationListResponse: savedDestinationListResponseSchema,
+  DestinationSearchResponse: destinationSearchResponseSchema,
   RoutingEstimateRequest: routingEstimateRequestSchema,
   RoutingEstimateResponse: routingEstimateResponseSchema,
   RoutingProviderStatus: routingProviderStatusSchema,
@@ -344,6 +352,57 @@ export const API_ENDPOINTS: readonly EndpointContract[] = [
     supportsIdempotencyKeyHeader: false,
     paginated: true,
     responseSchema: "LocationHistoryResponse"
+  },
+
+  // Destinations & Geocoding Search
+  {
+    id: "destinations.list",
+    tag: "Destinations",
+    summary: "List saved destinations with Home, College, Work suggestions",
+    method: "GET",
+    path: "/api/v1/destinations",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "SavedDestinationListResponse"
+  },
+  {
+    id: "destinations.upsert",
+    tag: "Destinations",
+    summary: "Create or update a saved destination",
+    method: "POST",
+    path: "/api/v1/destinations",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: true,
+    requestSchema: "SavedDestinationCreateRequest",
+    responseSchema: "SavedDestination"
+  },
+  {
+    id: "destinations.delete",
+    tag: "Destinations",
+    summary: "Delete a saved destination",
+    method: "DELETE",
+    path: "/api/v1/destinations/:id",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "EmptyAckResponse"
+  },
+  {
+    id: "destinations.search",
+    tag: "Destinations",
+    summary: "Search destinations via cached and rate-limited backend geocoding proxy",
+    method: "GET",
+    path: "/api/v1/destinations/search",
+    requiresAuth: true,
+    requiresTrustedContactCheck: false,
+    idempotentByEventId: true,
+    supportsIdempotencyKeyHeader: false,
+    responseSchema: "DestinationSearchResponse"
   },
 
   // Journey

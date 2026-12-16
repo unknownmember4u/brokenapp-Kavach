@@ -16,7 +16,9 @@
     { "path": "../../internal/contacts" },
     { "path": "../../internal/devices" },
     { "path": "../../internal/health" },
-    { "path": "../../internal/location" }
+    { "path": "../../internal/journeys" },
+    { "path": "../../internal/location" },
+    { "path": "../../internal/routing" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts", "dist"]

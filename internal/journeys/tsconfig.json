@@ -10,6 +10,12 @@
   "references": [
     {
       "path": "../../packages/shared-types"
+    },
+    {
+      "path": "../audit"
+    },
+    {
+      "path": "../auth"
     }
   ],
   "include": ["src/**/*.ts"],

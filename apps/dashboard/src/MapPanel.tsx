@@ -1,6 +1,7 @@
 import {
   createAccuracyCircleGeoJson,
   DisplayLocationSmoother,
+  type JourneySummary,
   type LocationDisplayStatus
 } from "@kavach/shared-types";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
@@ -11,6 +12,7 @@ export type DashboardMapTheme = "day" | "lowlight";
 
 export interface MapPanelProps {
   location: LatestLocationView | null;
+  activeJourney?: JourneySummary | null;
   displayStatus: LocationDisplayStatus;
   accessToken: string | null;
   theme: DashboardMapTheme;
@@ -38,7 +40,13 @@ function buildFallbackStyle(theme: DashboardMapTheme) {
   };
 }
 
-export default function MapPanel({ location, displayStatus, accessToken, theme }: MapPanelProps) {
+export default function MapPanel({
+  location,
+  activeJourney = null,
+  displayStatus,
+  accessToken,
+  theme
+}: MapPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const smootherRef = useRef(new DisplayLocationSmoother());
@@ -136,6 +144,35 @@ export default function MapPanel({ location, displayStatus, accessToken, theme }
           });
         }
 
+        if (!instance.getSource("kavach-destination-source")) {
+          instance.addSource("kavach-destination-source", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] }
+          });
+          instance.addLayer({
+            id: "kavach-destination-geofence-layer",
+            type: "fill",
+            source: "kavach-destination-source",
+            filter: ["==", ["geometry-type"], "Polygon"],
+            paint: {
+              "fill-color": "rgba(5, 150, 105, 0.14)",
+              "fill-outline-color": "#059669"
+            }
+          });
+          instance.addLayer({
+            id: "kavach-destination-pin-layer",
+            type: "circle",
+            source: "kavach-destination-source",
+            filter: ["==", ["geometry-type"], "Point"],
+            paint: {
+              "circle-radius": 8,
+              "circle-color": "#dc2626",
+              "circle-stroke-color": "#ffffff",
+              "circle-stroke-width": 2
+            }
+          });
+        }
+
         setMapReady(true);
       });
 
@@ -203,6 +240,41 @@ export default function MapPanel({ location, displayStatus, accessToken, theme }
       map.easeTo({ center: [smoothed.longitude, smoothed.latitude], duration: 400 });
     }
   }, [location, displayStatus, mapReady, renderPaused]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || renderPaused) return;
+
+    const destSource = map.getSource("kavach-destination-source") as GeoJSONSource | undefined;
+    if (!destSource) return;
+
+    if (!activeJourney) {
+      destSource.setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+
+    destSource.setData({
+      type: "FeatureCollection",
+      features: [
+        createAccuracyCircleGeoJson(
+          activeJourney.destinationLongitude,
+          activeJourney.destinationLatitude,
+          activeJourney.geofenceRadiusM
+        ),
+        {
+          type: "Feature",
+          geometry: {
+            type: "Point",
+            coordinates: [activeJourney.destinationLongitude, activeJourney.destinationLatitude]
+          },
+          properties: {
+            destinationName: activeJourney.destinationName,
+            state: activeJourney.state
+          }
+        }
+      ]
+    });
+  }, [activeJourney, mapReady, renderPaused]);
 
   return (
     <section style={{ marginTop: "1rem" }}>

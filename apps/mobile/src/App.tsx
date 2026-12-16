@@ -2,15 +2,24 @@ import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useState } from "react";
 import { SafeAreaView, StyleSheet, Text, View } from "react-native";
 import KavachCore, { type NativeCoreStateSnapshot } from "../modules/kavach-core";
+import { ActiveJourneyScreen } from "./screens/ActiveJourneyScreen";
 import { DiagnosticsScreen } from "./screens/DiagnosticsScreen";
 import { HomeDashboardScreen } from "./screens/HomeDashboardScreen";
+import { JourneySetupScreen } from "./screens/JourneySetupScreen";
 import { LiveLocationScreen } from "./screens/LiveLocationScreen";
 import { MapFeasibilityScreen } from "./screens/MapFeasibilityScreen";
 import { OfflineMapsScreen } from "./screens/OfflineMapsScreen";
 import { OnboardingScreen } from "./screens/OnboardingScreen";
 
 type ScreenRoute =
-  "onboarding" | "home" | "live_map" | "offline_maps" | "diagnostics" | "map_spike";
+  | "onboarding"
+  | "home"
+  | "journey_setup"
+  | "active_journey"
+  | "live_map"
+  | "offline_maps"
+  | "diagnostics"
+  | "map_spike";
 
 export function App() {
   const pingResult = KavachCore.ping();
@@ -55,6 +64,24 @@ export function App() {
             setRoute("home");
           }}
         />
+      ) : route === "journey_setup" ? (
+        <JourneySetupScreen
+          snapshot={snapshot}
+          offlineMode={offlineMapMode}
+          onJourneyStarted={(next) => {
+            setSnapshot(next);
+            setRoute("active_journey");
+          }}
+          onBack={() => setRoute("home")}
+        />
+      ) : route === "active_journey" ? (
+        <ActiveJourneyScreen
+          snapshot={snapshot}
+          offlineMode={offlineMapMode}
+          onSnapshotUpdated={(next) => setSnapshot(next)}
+          onStartNewJourney={() => setRoute("journey_setup")}
+          onBack={() => setRoute("home")}
+        />
       ) : route === "live_map" ? (
         <LiveLocationScreen
           snapshot={snapshot}
@@ -81,6 +108,14 @@ export function App() {
         <HomeDashboardScreen
           snapshot={snapshot}
           onToggleSharing={handleToggleSharing}
+          onOpenJourneySetup={() => {
+            refreshState();
+            setRoute("journey_setup");
+          }}
+          onOpenActiveJourney={() => {
+            refreshState();
+            setRoute("active_journey");
+          }}
           onOpenLiveMap={() => {
             refreshState();
             setRoute("live_map");
