@@ -72,7 +72,7 @@ export function JourneySetupScreen({
     [sessionStatus.baseUrl, offlineMode]
   );
 
-  const estimate = useMemo(
+  const offlineEstimate = useMemo(
     () =>
       KavachCore.estimateOfflineRoute({
         originLat,
@@ -83,6 +83,37 @@ export function JourneySetupScreen({
       }),
     [originLat, originLng, destLat, destLng, routeMode]
   );
+
+  const [onlineEstimate, setOnlineEstimate] = useState<ReturnType<
+    typeof KavachCore.estimateOfflineRoute
+  > | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setOnlineEstimate(null);
+    if (offlineMode || !sessionStatus.authenticated) {
+      return;
+    }
+    void KavachCore.estimateRoute({
+      originLat,
+      originLng,
+      destLat,
+      destLng,
+      mode: routeMode,
+      allowOnline: true
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setOnlineEstimate(res);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [originLat, originLng, destLat, destLng, routeMode, offlineMode, sessionStatus.authenticated]);
+
+  const estimate = onlineEstimate ?? offlineEstimate;
 
   const handleSelectSaved = (dest: NativeSavedDestination) => {
     setSelectedDestId(dest.id);
@@ -450,10 +481,14 @@ export function JourneySetupScreen({
           {Math.round(estimate.durationSeconds / 60)} min · ETA {etaFormatted}
         </Text>
         <Text testID="eta-source-label" style={styles.etaSource}>
-          ETA Source: {estimate.routingSource} (
-          {estimate.etaIsOffline ? "Offline Approximate" : "Live"})
+          ETA Source: {estimate.routingSource} ({estimate.routingMode.toUpperCase()} ·{" "}
+          {estimate.trafficAware ? "Traffic-Aware" : "No Live Traffic"}) · Confidence:{" "}
+          {estimate.confidence.toUpperCase()}
         </Text>
-        <Text style={styles.listMeta}>{estimate.disclaimer}</Text>
+        <Text style={styles.listMeta}>
+          Calculated: {new Date(estimate.calculatedAtWallMs).toLocaleTimeString()} ·{" "}
+          {estimate.disclaimer}
+        </Text>
       </View>
 
       {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}

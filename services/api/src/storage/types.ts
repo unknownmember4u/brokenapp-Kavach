@@ -10,7 +10,7 @@ import type { DeviceRepository } from "@kavach/devices";
 import type { DeviceHealthRepository, HealthSubjectResolver } from "@kavach/health";
 import type { DestinationRepository, JourneyRepository } from "@kavach/journeys";
 import type { LocationRepository, PrimarySubjectResolver } from "@kavach/location";
-import type { GeocodeCacheStore } from "@kavach/routing";
+import type { GeocodeCacheStore, RouteCacheStore } from "@kavach/routing";
 
 export interface SigningKeyRepository {
   saveSigningKey(record: SigningKeyRecord): Promise<void>;
@@ -57,6 +57,7 @@ export interface RepositoryBundle {
   journeyRepo: JourneyRepository;
   destinationRepo: DestinationRepository;
   geocodeCacheRepo: GeocodeCacheStore;
+  routeCacheRepo: RouteCacheStore;
   idempotencyRepo: IdempotencyRepository;
   deviceLookup: DeviceStatusLookup;
   relationshipLookup: RelationshipLookup;

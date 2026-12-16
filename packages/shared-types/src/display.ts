@@ -267,3 +267,54 @@ export function createAccuracyCircleGeoJson(
     }
   };
 }
+
+/**
+ * Display-only route snapping for map rendering (CLAUDE.md Rule 5 / PRD Section 4.5).
+ * Never mutates stored raw GPS fixes; snaps only when displayStatus is LIVE, not mock,
+ * and within maxSnapDistanceMeters of route geometry.
+ */
+export function snapCoordinateToRouteForDisplay(params: {
+  longitude: number;
+  latitude: number;
+  displayStatus: LocationDisplayStatus;
+  isMock: boolean;
+  route: ReadonlyArray<[number, number]>;
+  maxSnapDistanceMeters?: number;
+}): { longitude: number; latitude: number; snapped: boolean } {
+  const maxSnap = params.maxSnapDistanceMeters ?? 35;
+  if (params.displayStatus !== "LIVE" || params.isMock || params.route.length < 2) {
+    return { longitude: params.longitude, latitude: params.latitude, snapped: false };
+  }
+
+  const cosLat = Math.cos(toRadians(params.latitude));
+  let bestDist = Number.POSITIVE_INFINITY;
+  let bestLng = params.longitude;
+  let bestLat = params.latitude;
+
+  for (let i = 0; i < params.route.length - 1; i++) {
+    const a = params.route[i];
+    const b = params.route[i + 1];
+    if (!a || !b) continue;
+    const ax = (a[0] - params.longitude) * cosLat;
+    const ay = a[1] - params.latitude;
+    const bx = (b[0] - params.longitude) * cosLat;
+    const by = b[1] - params.latitude;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-18 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+    const projLng = a[0] + t * (b[0] - a[0]);
+    const projLat = a[1] + t * (b[1] - a[1]);
+    const dM = haversineDistanceMeters(params.latitude, params.longitude, projLat, projLng);
+    if (dM < bestDist) {
+      bestDist = dM;
+      bestLng = projLng;
+      bestLat = projLat;
+    }
+  }
+
+  if (bestDist <= maxSnap) {
+    return { longitude: bestLng, latitude: bestLat, snapped: true };
+  }
+  return { longitude: params.longitude, latitude: params.latitude, snapped: false };
+}

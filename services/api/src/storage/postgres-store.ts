@@ -10,16 +10,23 @@ import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@ka
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
 import type { JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
-import type { GeocodeCacheEntry } from "@kavach/routing";
+import {
+  decodePolyline,
+  encodePolyline,
+  type GeocodeCacheEntry,
+  type RouteCacheEntry
+} from "@kavach/routing";
 import type {
   AuditEventRecord,
   DestinationCategory,
   DestinationSearchResult,
   DeviceHealthSnapshot,
+  EtaConfidence,
   JourneyState,
   JourneySummary,
   LocationRecord,
   PermissionScope,
+  RouteCoordinate,
   RouteMode,
   SavedDestination,
   TrustedContactSummary
@@ -1408,11 +1415,17 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           completed_at: Date | string | null;
           preferred_route_mode: RouteMode;
           updated_at: Date | string;
+          traffic_aware: boolean;
+          confidence: EtaConfidence;
+          distance_remaining_m: number | null;
+          route_geometry_json: RouteCoordinate[] | null;
+          eta_calculated_at: Date | string | null;
         }>(
           `SELECT id, user_id, destination_id, destination_name, destination_latitude,
                   destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
                   initial_eta, current_eta, routing_source, eta_is_offline, state,
-                  started_at, completed_at, preferred_route_mode, updated_at
+                  started_at, completed_at, preferred_route_mode, updated_at,
+                  traffic_aware, confidence, distance_remaining_m, route_geometry_json, eta_calculated_at
            FROM journeys WHERE id = $1`,
           [journeyId]
         );
@@ -1436,7 +1449,12 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
               startedAt: toIso(r.started_at),
               completedAt: toNullableIso(r.completed_at),
               preferredRouteMode: r.preferred_route_mode,
-              updatedAt: toIso(r.updated_at)
+              updatedAt: toIso(r.updated_at),
+              trafficAware: r.traffic_aware,
+              confidence: r.confidence,
+              distanceRemainingM: r.distance_remaining_m,
+              routeGeometry: r.route_geometry_json,
+              etaCalculatedAt: toNullableIso(r.eta_calculated_at)
             }
           : null;
       },
@@ -1461,11 +1479,17 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           completed_at: Date | string | null;
           preferred_route_mode: RouteMode;
           updated_at: Date | string;
+          traffic_aware: boolean;
+          confidence: EtaConfidence;
+          distance_remaining_m: number | null;
+          route_geometry_json: RouteCoordinate[] | null;
+          eta_calculated_at: Date | string | null;
         }>(
           `SELECT id, user_id, destination_id, destination_name, destination_latitude,
                   destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
                   initial_eta, current_eta, routing_source, eta_is_offline, state,
-                  started_at, completed_at, preferred_route_mode, updated_at
+                  started_at, completed_at, preferred_route_mode, updated_at,
+                  traffic_aware, confidence, distance_remaining_m, route_geometry_json, eta_calculated_at
            FROM journeys
            WHERE user_id = $1 AND state IN ('active', 'in_progress', 'delayed', 'interrupted')
            ORDER BY started_at DESC
@@ -1492,7 +1516,12 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
               startedAt: toIso(r.started_at),
               completedAt: toNullableIso(r.completed_at),
               preferredRouteMode: r.preferred_route_mode,
-              updatedAt: toIso(r.updated_at)
+              updatedAt: toIso(r.updated_at),
+              trafficAware: r.traffic_aware,
+              confidence: r.confidence,
+              distanceRemainingM: r.distance_remaining_m,
+              routeGeometry: r.route_geometry_json,
+              etaCalculatedAt: toNullableIso(r.eta_calculated_at)
             }
           : null;
       },
@@ -1552,6 +1581,11 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
           etaIsOffline?: boolean;
           state?: JourneyState;
           completedAt?: string | null;
+          trafficAware?: boolean;
+          confidence?: EtaConfidence;
+          distanceRemainingM?: number | null;
+          routeGeometry?: RouteCoordinate[] | null;
+          etaCalculatedAt?: string | null;
           updatedAt: string;
         },
         event: JourneyEventRecord
@@ -1576,6 +1610,11 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
             completed_at: Date | string | null;
             preferred_route_mode: RouteMode;
             updated_at: Date | string;
+            traffic_aware: boolean;
+            confidence: EtaConfidence;
+            distance_remaining_m: number | null;
+            route_geometry_json: RouteCoordinate[] | null;
+            eta_calculated_at: Date | string | null;
           }>(
             `UPDATE journeys
              SET current_eta = COALESCE($2::timestamptz, current_eta),
@@ -1583,12 +1622,18 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
                  eta_is_offline = COALESCE($4::boolean, eta_is_offline),
                  state = COALESCE($5::text, state),
                  completed_at = CASE WHEN $6::boolean THEN $7::timestamptz ELSE completed_at END,
+                 traffic_aware = COALESCE($9::boolean, traffic_aware),
+                 confidence = COALESCE($10::text, confidence),
+                 distance_remaining_m = CASE WHEN $11::boolean THEN $12::double precision ELSE distance_remaining_m END,
+                 route_geometry_json = CASE WHEN $13::boolean THEN $14::jsonb ELSE route_geometry_json END,
+                 eta_calculated_at = CASE WHEN $15::boolean THEN $16::timestamptz ELSE eta_calculated_at END,
                  updated_at = $8::timestamptz
              WHERE id = $1
              RETURNING id, user_id, destination_id, destination_name, destination_latitude,
                        destination_longitude, geofence_radius_m, origin_latitude, origin_longitude,
                        initial_eta, current_eta, routing_source, eta_is_offline, state,
-                       started_at, completed_at, preferred_route_mode, updated_at`,
+                       started_at, completed_at, preferred_route_mode, updated_at,
+                       traffic_aware, confidence, distance_remaining_m, route_geometry_json, eta_calculated_at`,
             [
               journeyId,
               patch.currentEta ?? null,
@@ -1597,7 +1642,15 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
               patch.state ?? null,
               patch.completedAt !== undefined,
               patch.completedAt ?? null,
-              patch.updatedAt
+              patch.updatedAt,
+              patch.trafficAware ?? null,
+              patch.confidence ?? null,
+              patch.distanceRemainingM !== undefined,
+              patch.distanceRemainingM ?? null,
+              patch.routeGeometry !== undefined,
+              patch.routeGeometry ? JSON.stringify(patch.routeGeometry) : null,
+              patch.etaCalculatedAt !== undefined,
+              patch.etaCalculatedAt ?? null
             ]
           );
           const r = res.rows[0];
@@ -1633,7 +1686,12 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
             startedAt: toIso(r.started_at),
             completedAt: toNullableIso(r.completed_at),
             preferredRouteMode: r.preferred_route_mode,
-            updatedAt: toIso(r.updated_at)
+            updatedAt: toIso(r.updated_at),
+            trafficAware: r.traffic_aware,
+            confidence: r.confidence,
+            distanceRemainingM: r.distance_remaining_m,
+            routeGeometry: r.route_geometry_json,
+            etaCalculatedAt: toNullableIso(r.eta_calculated_at)
           };
         });
       }
@@ -1792,6 +1850,94 @@ export function createPostgresRepositoryBundle(pool: Pool, redis?: Redis): Repos
             entry.provider,
             entry.attribution,
             JSON.stringify(entry.results),
+            new Date(entry.expiresAtMs).toISOString()
+          ]
+        );
+      }
+    },
+
+    routeCacheRepo: {
+      async get(cacheKey: string, nowMs: number): Promise<RouteCacheEntry | null> {
+        const res = await pool.query<{
+          cache_key: string;
+          origin_lat: number;
+          origin_lng: number;
+          dest_lat: number;
+          dest_lng: number;
+          mode: RouteMode;
+          routing_source: string;
+          polyline_enc: string;
+          duration_s: number;
+          distance_m: number;
+          traffic_aware: boolean;
+          confidence: EtaConfidence;
+          geometry_json: RouteCoordinate[] | null;
+          cached_at: Date | string;
+          expires_at: Date | string;
+        }>(
+          `SELECT cache_key, origin_lat, origin_lng, dest_lat, dest_lng, mode, routing_source,
+                  polyline_enc, duration_s, distance_m, traffic_aware, confidence, geometry_json,
+                  cached_at, expires_at
+           FROM route_cache
+           WHERE cache_key = $1 AND expires_at > $2::timestamptz`,
+          [cacheKey, new Date(nowMs).toISOString()]
+        );
+        const r = res.rows[0];
+        if (!r) return null;
+        const geometry =
+          Array.isArray(r.geometry_json) && r.geometry_json.length >= 2
+            ? r.geometry_json
+            : decodePolyline(r.polyline_enc, 6);
+        return {
+          cacheKey: r.cache_key,
+          originLat: r.origin_lat,
+          originLng: r.origin_lng,
+          destLat: r.dest_lat,
+          destLng: r.dest_lng,
+          mode: r.mode,
+          routingSource: r.routing_source,
+          durationSeconds: r.duration_s,
+          distanceMeters: r.distance_m,
+          trafficAware: r.traffic_aware,
+          confidence: r.confidence,
+          geometry,
+          cachedAtMs: Date.parse(toIso(r.cached_at)),
+          expiresAtMs: Date.parse(toIso(r.expires_at))
+        };
+      },
+
+      async set(entry: RouteCacheEntry): Promise<void> {
+        const encoded = encodePolyline(entry.geometry, 6);
+        await pool.query(
+          `INSERT INTO route_cache
+           (cache_key, origin_lat, origin_lng, dest_lat, dest_lng, polyline_enc, duration_s, distance_m,
+            mode, routing_source, traffic_aware, confidence, geometry_json, cached_at, expires_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::timestamptz,$15::timestamptz)
+           ON CONFLICT (cache_key) DO UPDATE
+           SET polyline_enc = EXCLUDED.polyline_enc,
+               duration_s = EXCLUDED.duration_s,
+               distance_m = EXCLUDED.distance_m,
+               routing_source = EXCLUDED.routing_source,
+               traffic_aware = EXCLUDED.traffic_aware,
+               confidence = EXCLUDED.confidence,
+               geometry_json = EXCLUDED.geometry_json,
+               cached_at = EXCLUDED.cached_at,
+               expires_at = EXCLUDED.expires_at`,
+          [
+            entry.cacheKey,
+            entry.originLat,
+            entry.originLng,
+            entry.destLat,
+            entry.destLng,
+            encoded,
+            entry.durationSeconds,
+            entry.distanceMeters,
+            entry.mode,
+            entry.routingSource,
+            entry.trafficAware,
+            entry.confidence,
+            JSON.stringify(entry.geometry),
+            new Date(entry.cachedAtMs).toISOString(),
             new Date(entry.expiresAtMs).toISOString()
           ]
         );

@@ -1,8 +1,8 @@
 # ADR-0008: Routing and Geocoding Providers
 
-- **Status:** Accepted (Offline `RoutingProvider` + Nominatim Geocoding in Phase 4; Online traffic routing in Phase 5)
+- **Status:** Accepted (Phase 4 offline `RoutingProvider` + Nominatim Geocoding; Phase 5 Valhalla + optional Traffic API via `ADR-0016`)
 - **Date:** 2026-12-16
-- **PRD References:** Section 4.4, Section 4.5, Section 17 (Phases 4–5), `ADR-0015`
+- **PRD References:** Section 4.4, Section 4.5, Section 17 (Phases 4–5), `ADR-0015`, `ADR-0016`
 
 ## Context
 

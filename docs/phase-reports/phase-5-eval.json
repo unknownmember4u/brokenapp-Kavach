@@ -1,0 +1,121 @@
+{
+  "count": 9,
+  "etaReport": {
+    "waypointCount": 9,
+    "actualArrival": "2026-12-16T07:04:30.000Z",
+    "maeSeconds": 23,
+    "rmseSeconds": 25,
+    "p95ErrorSeconds": 26,
+    "maxErrorSeconds": 26,
+    "recalculationCount": 9,
+    "onlineRequests": 6,
+    "offlineFallbackCount": 3,
+    "suppressedNoiseJumps": 3,
+    "confidenceCounts": {
+      "high": 4,
+      "medium": 0,
+      "low": 5
+    },
+    "samples": [
+      {
+        "recordedAt": "2026-12-16T07:00:00.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 2031,
+        "confidence": "high",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:00:30.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 1815,
+        "confidence": "high",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:01:00.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 1576,
+        "confidence": "low",
+        "routingMode": "offline",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:01:30.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 1334,
+        "confidence": "high",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:02:00.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 0,
+        "confidence": "low",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:02:30.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 182,
+        "confidence": "low",
+        "routingMode": "offline",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:03:30.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 182,
+        "confidence": "low",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:04:00.000Z",
+        "predictedArrival": "2026-12-16T07:04:04.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": -26,
+        "absErrorSeconds": 26,
+        "remainingMeters": 182,
+        "confidence": "high",
+        "routingMode": "online",
+        "recalculated": true
+      },
+      {
+        "recordedAt": "2026-12-16T07:04:30.000Z",
+        "predictedArrival": "2026-12-16T07:04:30.000Z",
+        "actualArrival": "2026-12-16T07:04:30.000Z",
+        "errorSeconds": 0,
+        "absErrorSeconds": 0,
+        "remainingMeters": 3,
+        "confidence": "low",
+        "routingMode": "offline",
+        "recalculated": true
+      }
+    ]
+  }
+}

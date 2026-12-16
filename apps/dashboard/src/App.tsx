@@ -572,12 +572,16 @@ export function App() {
                   </p>
                   <p style={{ margin: 0, color: "#334155" }}>
                     ETA: {new Date(latestJourney.currentEta).toLocaleTimeString()} ·{" "}
-                    {latestJourney.etaIsOffline ? "Offline Approx" : "Live Route"} (
-                    {latestJourney.routingSource})
+                    {latestJourney.etaIsOffline ? "Offline Approx" : "Online"} ·{" "}
+                    {latestJourney.trafficAware ? "Live Traffic" : "No Live Traffic"} · Confidence:{" "}
+                    {(latestJourney.confidence ?? "low").toUpperCase()}
                   </p>
                   <p style={{ margin: 0, color: "#64748b", fontSize: "0.78rem" }}>
-                    Geofence: {latestJourney.geofenceRadiusM}m · Started:{" "}
-                    {new Date(latestJourney.startedAt).toLocaleTimeString()}
+                    Source: {latestJourney.routingSource} · Calc:{" "}
+                    {new Date(
+                      latestJourney.etaCalculatedAt ?? latestJourney.startedAt
+                    ).toLocaleTimeString()}{" "}
+                    · Geofence: {latestJourney.geofenceRadiusM}m
                   </p>
                 </div>
               ) : (

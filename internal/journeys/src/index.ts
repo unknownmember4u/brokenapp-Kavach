@@ -11,8 +11,10 @@ import type { PrimarySubjectResolver } from "@kavach/location";
 import {
   generateUuidV7,
   type DestinationCategory,
+  type EtaConfidence,
   type JourneyState,
   type JourneySummary,
+  type RouteCoordinate,
   type RouteMode,
   type SavedDestination
 } from "@kavach/shared-types";
@@ -98,6 +100,11 @@ export interface PatchJourneyInput {
   routingSource?: string;
   etaIsOffline?: boolean;
   state?: JourneyState;
+  trafficAware?: boolean;
+  confidence?: EtaConfidence;
+  distanceRemainingM?: number | null;
+  routeGeometry?: RouteCoordinate[] | null;
+  etaCalculatedAt?: string | null;
 }
 
 export interface AcknowledgeJourneyInput {
@@ -137,6 +144,11 @@ export interface JourneyRepository {
       etaIsOffline?: boolean;
       state?: JourneyState;
       completedAt?: string | null;
+      trafficAware?: boolean;
+      confidence?: EtaConfidence;
+      distanceRemainingM?: number | null;
+      routeGeometry?: RouteCoordinate[] | null;
+      etaCalculatedAt?: string | null;
       updatedAt: string;
     },
     event: JourneyEventRecord
@@ -298,6 +310,13 @@ export class JourneyService {
         ...(patch.currentEta !== undefined ? { currentEta: patch.currentEta } : {}),
         ...(patch.routingSource !== undefined ? { routingSource: patch.routingSource } : {}),
         ...(patch.etaIsOffline !== undefined ? { etaIsOffline: patch.etaIsOffline } : {}),
+        ...(patch.trafficAware !== undefined ? { trafficAware: patch.trafficAware } : {}),
+        ...(patch.confidence !== undefined ? { confidence: patch.confidence } : {}),
+        ...(patch.distanceRemainingM !== undefined
+          ? { distanceRemainingM: patch.distanceRemainingM }
+          : {}),
+        ...(patch.routeGeometry !== undefined ? { routeGeometry: patch.routeGeometry } : {}),
+        ...(patch.etaCalculatedAt !== undefined ? { etaCalculatedAt: patch.etaCalculatedAt } : {}),
         state: nextState,
         completedAt,
         updatedAt: nowIso

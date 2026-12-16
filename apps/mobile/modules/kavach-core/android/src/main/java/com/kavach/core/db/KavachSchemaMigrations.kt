@@ -12,7 +12,7 @@ data class SchemaMigration(
 )
 
 object KavachSchemaMigrations {
-  const val CURRENT_VERSION: Int = 3
+  const val CURRENT_VERSION: Int = 4
 
   val migrations: List<SchemaMigration> = listOf(
     SchemaMigration(
@@ -316,6 +316,40 @@ object KavachSchemaMigrations {
           updated_elapsed_ms INTEGER NOT NULL,
           updated_wall_ms INTEGER NOT NULL
         )
+        """.trimIndent()
+      )
+    ),
+    SchemaMigration(
+      version = 4,
+      name = "0004_phase5_route_cache_and_eta",
+      statements = listOf(
+        """
+        ALTER TABLE route_cache ADD COLUMN mode TEXT NOT NULL DEFAULT 'driving'
+        """.trimIndent(),
+        """
+        ALTER TABLE route_cache ADD COLUMN routing_source TEXT NOT NULL DEFAULT 'cached_route'
+        """.trimIndent(),
+        """
+        ALTER TABLE route_cache ADD COLUMN traffic_aware INTEGER NOT NULL DEFAULT 0
+        """.trimIndent(),
+        """
+        ALTER TABLE route_cache ADD COLUMN confidence TEXT NOT NULL DEFAULT 'medium'
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_route_cache_expires
+          ON route_cache(expires_wall_ms)
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN traffic_aware INTEGER NOT NULL DEFAULT 0
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN confidence TEXT NOT NULL DEFAULT 'low'
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN route_geometry_json TEXT
+        """.trimIndent(),
+        """
+        ALTER TABLE journeys ADD COLUMN eta_calculated_wall_ms INTEGER
         """.trimIndent()
       )
     )

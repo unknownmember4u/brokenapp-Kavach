@@ -354,11 +354,20 @@ export const journeyCreateSchema = z.object({
   preferredRouteMode: routeModeSchema.optional()
 });
 
+export const etaConfidenceSchema = z.enum(["high", "medium", "low"]);
+export const routingModeSchema = z.enum(["online", "cached", "offline"]);
+export const routeCoordinateSchema = z.tuple([longitudeSchema, latitudeSchema]);
+
 export const journeyPatchSchema = z.object({
   currentEta: isoTimestampSchema.optional(),
   routingSource: z.string().trim().min(1).max(60).optional(),
   etaIsOffline: z.boolean().optional(),
-  state: journeyStateSchema.optional()
+  state: journeyStateSchema.optional(),
+  trafficAware: z.boolean().optional(),
+  confidence: etaConfidenceSchema.optional(),
+  distanceRemainingM: z.number().finite().min(0).max(5_000_000).nullable().optional(),
+  routeGeometry: z.array(routeCoordinateSchema).max(2000).nullable().optional(),
+  etaCalculatedAt: isoTimestampSchema.nullable().optional()
 });
 
 export const journeyAcknowledgeSchema = z.object({
@@ -384,7 +393,12 @@ export const journeySummarySchema = z.object({
   startedAt: isoTimestampSchema,
   completedAt: isoTimestampSchema.nullable(),
   preferredRouteMode: routeModeSchema.optional(),
-  updatedAt: isoTimestampSchema.optional()
+  updatedAt: isoTimestampSchema.optional(),
+  trafficAware: z.boolean().optional(),
+  confidence: etaConfidenceSchema.optional(),
+  distanceRemainingM: z.number().nonnegative().nullable().optional(),
+  routeGeometry: z.array(routeCoordinateSchema).nullable().optional(),
+  etaCalculatedAt: isoTimestampSchema.nullable().optional()
 });
 
 export const routingEstimateRequestSchema = z.object({
@@ -392,7 +406,8 @@ export const routingEstimateRequestSchema = z.object({
   originLongitude: longitudeSchema,
   destinationLatitude: latitudeSchema,
   destinationLongitude: longitudeSchema,
-  mode: z.enum(["driving", "walking", "transit"]).default("driving")
+  mode: z.enum(["driving", "walking", "transit"]).default("driving"),
+  bypassCache: z.boolean().optional()
 });
 
 export const routingEstimateResponseSchema = z.object({
@@ -400,16 +415,30 @@ export const routingEstimateResponseSchema = z.object({
   distanceMeters: z.number().nonnegative(),
   estimatedArrival: isoTimestampSchema,
   routingSource: z.string(),
+  routingMode: routingModeSchema,
   etaIsOffline: z.boolean(),
-  confidence: z.enum(["high", "moderate", "approximate"]),
-  calculatedAt: isoTimestampSchema
+  isCached: z.boolean(),
+  trafficAware: z.boolean(),
+  confidence: etaConfidenceSchema,
+  calculatedAt: isoTimestampSchema,
+  geometry: z.array(routeCoordinateSchema)
 });
 
 export const routingProviderStatusSchema = z.object({
   provider: z.string(),
   available: z.boolean(),
   trafficAware: z.boolean(),
-  checkedAt: isoTimestampSchema
+  checkedAt: isoTimestampSchema,
+  providers: z
+    .array(
+      z.object({
+        id: z.string(),
+        kind: z.enum(["commercial_traffic", "self_hosted", "cached", "offline"]),
+        available: z.boolean(),
+        trafficAware: z.boolean()
+      })
+    )
+    .optional()
 });
 
 export const emergencyEventCreateSchema = z.object({

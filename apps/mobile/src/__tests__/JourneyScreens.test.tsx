@@ -122,15 +122,46 @@ jest.mock("../../modules/kavach-core", () => {
       })),
       deleteDestination: jest.fn(() => true),
       listRecentDestinations: jest.fn(() => []),
-      estimateOfflineRoute: jest.fn(() => ({
-        distanceMeters: 2500,
-        durationSeconds: 300,
-        estimatedArrivalWallMs: Date.now() + 300_000,
-        routingSource: "offline_straight_line_approx",
-        etaIsOffline: true,
-        confidence: "approximate",
-        disclaimer: "Offline straight-line estimate"
-      })),
+      estimateOfflineRoute: jest.fn(() => {
+        const nowWall = Date.now();
+        return {
+          distanceMeters: 2500,
+          durationSeconds: 300,
+          estimatedArrivalWallMs: nowWall + 300_000,
+          routingSource: "offline_straight_line_approx",
+          routingMode: "offline" as const,
+          etaIsOffline: true,
+          isCached: false,
+          trafficAware: false,
+          confidence: "low" as const,
+          calculatedAtWallMs: nowWall,
+          geometry: [
+            [77.209, 28.6139],
+            [77.2177, 28.6304]
+          ],
+          disclaimer: "Offline straight-line estimate"
+        };
+      }),
+      estimateRoute: jest.fn(async () => {
+        const nowWall = Date.now();
+        return {
+          distanceMeters: 2500,
+          durationSeconds: 300,
+          estimatedArrivalWallMs: nowWall + 300_000,
+          routingSource: "offline_straight_line_approx",
+          routingMode: "offline" as const,
+          etaIsOffline: true,
+          isCached: false,
+          trafficAware: false,
+          confidence: "low" as const,
+          calculatedAtWallMs: nowWall,
+          geometry: [
+            [77.209, 28.6139],
+            [77.2177, 28.6304]
+          ],
+          disclaimer: "Offline straight-line estimate"
+        };
+      }),
       startJourney: jest.fn((input) => {
         activeJourney = {
           id: "01900000-0000-7000-8000-000000000099",

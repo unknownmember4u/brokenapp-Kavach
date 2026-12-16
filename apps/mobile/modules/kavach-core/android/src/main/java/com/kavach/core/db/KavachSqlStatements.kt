@@ -200,8 +200,36 @@ object KavachSqlStatements {
       id, destination_id, destination_name, dest_lat, dest_lng, geofence_radius_m,
       origin_lat, origin_lng, initial_eta_ms, current_eta_ms, routing_source,
       eta_is_offline, state, started_elapsed_ms, started_wall_ms, completed_wall_ms,
-      preferred_route_mode, updated_wall_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      preferred_route_mode, updated_wall_ms, traffic_aware, confidence,
+      route_geometry_json, eta_calculated_wall_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val UPSERT_ROUTE_CACHE = """
+    INSERT INTO route_cache (
+      cache_key, origin_lat, origin_lng, dest_lat, dest_lng, polyline_enc,
+      duration_s, distance_m, cached_wall_ms, expires_wall_ms, mode,
+      routing_source, traffic_aware, confidence
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(cache_key) DO UPDATE SET
+      polyline_enc = excluded.polyline_enc,
+      duration_s = excluded.duration_s,
+      distance_m = excluded.distance_m,
+      cached_wall_ms = excluded.cached_wall_ms,
+      expires_wall_ms = excluded.expires_wall_ms,
+      routing_source = excluded.routing_source,
+      traffic_aware = excluded.traffic_aware,
+      confidence = excluded.confidence
+  """
+
+  const val DELETE_EXPIRED_AND_EXCESS_ROUTE_CACHE = """
+    DELETE FROM route_cache
+    WHERE expires_wall_ms <= ?
+      OR cache_key NOT IN (
+        SELECT cache_key FROM route_cache
+        ORDER BY cached_wall_ms DESC
+        LIMIT 100
+      )
   """
 
   const val INSERT_JOURNEY_EVENT = """

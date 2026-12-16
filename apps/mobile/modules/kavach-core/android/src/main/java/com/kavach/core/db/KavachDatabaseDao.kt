@@ -121,7 +121,28 @@ data class JourneyEntity(
   val startedWallMs: Long,
   val completedWallMs: Long?,
   val preferredRouteMode: String = "driving",
-  val updatedWallMs: Long = startedWallMs
+  val updatedWallMs: Long = startedWallMs,
+  val trafficAware: Boolean = false,
+  val confidence: String = "low",
+  val routeGeometryJson: String? = null,
+  val etaCalculatedWallMs: Long? = null
+)
+
+data class RouteCacheEntity(
+  val cacheKey: String,
+  val originLat: Double,
+  val originLng: Double,
+  val destLat: Double,
+  val destLng: Double,
+  val polylineEnc: String,
+  val durationSeconds: Long,
+  val distanceMeters: Double,
+  val cachedWallMs: Long,
+  val expiresWallMs: Long,
+  val mode: String,
+  val routingSource: String,
+  val trafficAware: Boolean,
+  val confidence: String
 )
 
 data class JourneyProgressEntity(
@@ -544,6 +565,10 @@ class KavachDatabaseDao(
         KavachSqlStatements.DELETE_EXCESS_RECOVERY_EVENTS,
         arrayOf<Any>(KavachRetentionPolicy.RECOVERY_EVENTS_MAX_ROWS)
       )
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXPIRED_AND_EXCESS_ROUTE_CACHE,
+        arrayOf<Any>(nowWallMs)
+      )
     }
   }
 
@@ -662,7 +687,8 @@ class KavachDatabaseDao(
       SELECT id, destination_id, destination_name, dest_lat, dest_lng, geofence_radius_m,
         origin_lat, origin_lng, initial_eta_ms, current_eta_ms, routing_source,
         eta_is_offline, state, started_elapsed_ms, started_wall_ms, completed_wall_ms,
-        preferred_route_mode, updated_wall_ms
+        preferred_route_mode, updated_wall_ms, traffic_aware, confidence,
+        route_geometry_json, eta_calculated_wall_ms
       FROM journeys
       WHERE state IN ('draft', 'active', 'in_progress', 'delayed', 'interrupted')
       ORDER BY started_wall_ms DESC
@@ -682,7 +708,8 @@ class KavachDatabaseDao(
       SELECT id, destination_id, destination_name, dest_lat, dest_lng, geofence_radius_m,
         origin_lat, origin_lng, initial_eta_ms, current_eta_ms, routing_source,
         eta_is_offline, state, started_elapsed_ms, started_wall_ms, completed_wall_ms,
-        preferred_route_mode, updated_wall_ms
+        preferred_route_mode, updated_wall_ms, traffic_aware, confidence,
+        route_geometry_json, eta_calculated_wall_ms
       FROM journeys
       WHERE id = ?
       LIMIT 1
@@ -730,6 +757,10 @@ class KavachDatabaseDao(
         if (journey.completedWallMs != null) stmt.bindLong(16, journey.completedWallMs) else stmt.bindNull(16)
         stmt.bindString(17, journey.preferredRouteMode)
         stmt.bindLong(18, journey.updatedWallMs)
+        stmt.bindLong(19, if (journey.trafficAware) 1L else 0L)
+        stmt.bindString(20, journey.confidence)
+        if (journey.routeGeometryJson != null) stmt.bindString(21, journey.routeGeometryJson) else stmt.bindNull(21)
+        if (journey.etaCalculatedWallMs != null) stmt.bindLong(22, journey.etaCalculatedWallMs) else stmt.bindNull(22)
         stmt.executeInsert()
       }
 
@@ -870,6 +901,119 @@ class KavachDatabaseDao(
     }
   }
 
+  fun updateJourneyEtaTx(
+    journeyId: String,
+    currentEtaMs: Long,
+    routingSource: String,
+    etaIsOffline: Boolean,
+    trafficAware: Boolean,
+    confidence: String,
+    routeGeometryJson: String?,
+    etaCalculatedWallMs: Long,
+    outboxItem: OutboxItemEntity?,
+    nowWallMs: Long
+  ) {
+    inTransaction { db ->
+      db.execSQL(
+        """
+        UPDATE journeys
+        SET current_eta_ms = ?, routing_source = ?, eta_is_offline = ?,
+            traffic_aware = ?, confidence = ?, route_geometry_json = COALESCE(?, route_geometry_json),
+            eta_calculated_wall_ms = ?, updated_wall_ms = ?
+        WHERE id = ?
+        """.trimIndent(),
+        arrayOf<Any?>(
+          currentEtaMs,
+          routingSource,
+          if (etaIsOffline) 1 else 0,
+          if (trafficAware) 1 else 0,
+          confidence,
+          routeGeometryJson,
+          etaCalculatedWallMs,
+          nowWallMs,
+          journeyId
+        )
+      )
+      if (outboxItem != null) {
+        db.execSQL(
+          KavachSqlStatements.UPSERT_OUTBOX_ITEM,
+          arrayOf<Any>(
+            outboxItem.id,
+            outboxItem.type,
+            outboxItem.priority,
+            outboxItem.payload,
+            outboxItem.status,
+            outboxItem.retryCount,
+            outboxItem.nextAttemptAtElapsedMs,
+            outboxItem.createdAtWallMs,
+            outboxItem.expiresAtWallMs
+          )
+        )
+      }
+    }
+  }
+
+  fun upsertRouteCache(entry: RouteCacheEntity) {
+    inTransaction { db ->
+      db.execSQL(
+        KavachSqlStatements.UPSERT_ROUTE_CACHE,
+        arrayOf<Any>(
+          entry.cacheKey,
+          entry.originLat,
+          entry.originLng,
+          entry.destLat,
+          entry.destLng,
+          entry.polylineEnc,
+          entry.durationSeconds,
+          entry.distanceMeters.toInt(),
+          entry.cachedWallMs,
+          entry.expiresWallMs,
+          entry.mode,
+          entry.routingSource,
+          if (entry.trafficAware) 1 else 0,
+          entry.confidence
+        )
+      )
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXPIRED_AND_EXCESS_ROUTE_CACHE,
+        arrayOf<Any>(entry.cachedWallMs)
+      )
+    }
+  }
+
+  fun getRouteCache(cacheKey: String, nowWallMs: Long): RouteCacheEntity? {
+    val db = helper.readableDatabase
+    db.rawQuery(
+      """
+      SELECT cache_key, origin_lat, origin_lng, dest_lat, dest_lng, polyline_enc,
+        duration_s, distance_m, cached_wall_ms, expires_wall_ms, mode,
+        routing_source, traffic_aware, confidence
+      FROM route_cache
+      WHERE cache_key = ? AND expires_wall_ms > ?
+      LIMIT 1
+      """.trimIndent(),
+      arrayOf(cacheKey, nowWallMs.toString())
+    ).use { c ->
+      if (!c.moveToFirst()) return null
+      return RouteCacheEntity(
+        cacheKey = c.getString(0),
+        originLat = c.getDouble(1),
+        originLng = c.getDouble(2),
+        destLat = c.getDouble(3),
+        destLng = c.getDouble(4),
+        polylineEnc = c.getString(5),
+        durationSeconds = c.getLong(6),
+        distanceMeters = c.getDouble(7),
+        cachedWallMs = c.getLong(8),
+        expiresWallMs = c.getLong(9),
+        mode = c.getString(10),
+        routingSource = c.getString(11),
+        trafficAware = c.getInt(12) != 0,
+        confidence = c.getString(13)
+      )
+    }
+  }
+
   private fun mapJourneyRow(c: android.database.Cursor): JourneyEntity {
     return JourneyEntity(
       id = c.getString(0),
@@ -889,7 +1033,11 @@ class KavachDatabaseDao(
       startedWallMs = c.getLong(14),
       completedWallMs = if (c.isNull(15)) null else c.getLong(15),
       preferredRouteMode = c.getString(16),
-      updatedWallMs = c.getLong(17)
+      updatedWallMs = c.getLong(17),
+      trafficAware = c.getInt(18) != 0,
+      confidence = c.getString(19),
+      routeGeometryJson = if (c.isNull(20)) null else c.getString(20),
+      etaCalculatedWallMs = if (c.isNull(21)) null else c.getLong(21)
     )
   }
 

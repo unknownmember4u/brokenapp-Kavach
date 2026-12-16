@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="KAVACH Replay Fixture">
+  <trk>
+    <name>New Delhi Sample Commute</name>
+    <trkseg>
+      <trkpt lat="28.6139" lon="77.2090"><ele>215</ele><time>2026-12-16T07:00:00Z</time><speed>7.5</speed></trkpt>
+      <trkpt lat="28.6156" lon="77.2101"><ele>215</ele><time>2026-12-16T07:00:30Z</time><speed>8.2</speed></trkpt>
+      <trkpt lat="28.6175" lon="77.2113"><ele>216</ele><time>2026-12-16T07:01:00Z</time><speed>8.4</speed></trkpt>
+      <trkpt lat="28.6194" lon="77.2125"><ele>216</ele><time>2026-12-16T07:01:30Z</time><speed>8.1</speed></trkpt>
+      <trkpt lat="28.6213" lon="77.2137"><ele>216</ele><time>2026-12-16T07:02:00Z</time><speed>7.9</speed></trkpt>
+      <trkpt lat="28.6232" lon="77.2148"><ele>217</ele><time>2026-12-16T07:02:30Z</time><speed>8.5</speed></trkpt>
+      <trkpt lat="28.6251" lon="77.2158"><ele>217</ele><time>2026-12-16T07:03:00Z</time><speed>8.6</speed></trkpt>
+      <trkpt lat="28.6270" lon="77.2167"><ele>217</ele><time>2026-12-16T07:03:30Z</time><speed>8.0</speed></trkpt>
+      <trkpt lat="28.6288" lon="77.2173"><ele>218</ele><time>2026-12-16T07:04:00Z</time><speed>7.4</speed></trkpt>
+      <trkpt lat="28.6304" lon="77.2177"><ele>218</ele><time>2026-12-16T07:04:30Z</time><speed>0.8</speed></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

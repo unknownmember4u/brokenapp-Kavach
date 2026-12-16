@@ -28,7 +28,12 @@ const envSchema = z.object({
   TILES_DIR: z.string().min(1).optional(),
   TILES_REGIONS_FILE: z.string().min(1).optional(),
   GEOCODER_BASE_URL: z.string().url().default("https://nominatim.openstreetmap.org"),
-  GEOCODER_USER_AGENT: z.string().min(3).default("KAVACH-Safety-Backend/1.0 (self-hosted)")
+  GEOCODER_USER_AGENT: z.string().min(3).default("KAVACH-Safety-Backend/1.0 (self-hosted)"),
+  VALHALLA_BASE_URL: z.string().url().optional(),
+  TRAFFIC_ROUTING_BASE_URL: z.string().url().optional(),
+  TRAFFIC_ROUTING_API_KEY: z.string().min(1).optional(),
+  ROUTING_TIMEOUT_MS: z.coerce.number().int().min(300).max(15_000).default(2500),
+  ROUTING_CACHE_TTL_MS: z.coerce.number().int().min(60_000).max(604_800_000).default(21_600_000)
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

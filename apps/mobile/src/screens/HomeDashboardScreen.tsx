@@ -117,7 +117,9 @@ export function HomeDashboardScreen({
                 hour: "2-digit",
                 minute: "2-digit"
               })}{" "}
-              · {snapshot.activeJourney.etaIsOffline ? "Offline Approx ETA" : "Live Route ETA"}
+              · {snapshot.activeJourney.etaIsOffline ? "Offline Approx ETA" : "Online Route ETA"} (
+              {(snapshot.activeJourney.confidence ?? "low").toUpperCase()}
+              {snapshot.activeJourney.trafficAware ? ", Live Traffic" : ""})
               {snapshot.activeJourneyProgress
                 ? ` · ${Math.round(snapshot.activeJourneyProgress.distanceRemainingM)} m left`
                 : ""}

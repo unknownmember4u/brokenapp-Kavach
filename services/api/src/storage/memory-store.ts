@@ -10,13 +10,15 @@ import type { InvitationAcceptAttemptResult, PairingInvitationRecord } from "@ka
 import type { DevicePlatform, DeviceRecord } from "@kavach/devices";
 import { isActiveJourneyState, type JourneyEventRecord } from "@kavach/journeys";
 import type { PersistedLocationRecord } from "@kavach/location";
-import type { GeocodeCacheEntry } from "@kavach/routing";
+import type { GeocodeCacheEntry, RouteCacheEntry } from "@kavach/routing";
 import type {
   AuditEventRecord,
   DeviceHealthSnapshot,
+  EtaConfidence,
   JourneyState,
   JourneySummary,
   LocationRecord,
+  RouteCoordinate,
   SavedDestination,
   TrustedContactSummary
 } from "@kavach/shared-types";
@@ -54,6 +56,7 @@ export class MemoryStore {
   private readonly journeyEvents: JourneyEventRecord[] = [];
   private readonly savedDestinations = new Map<string, SavedDestination>();
   private readonly geocodeCache = new Map<string, GeocodeCacheEntry>();
+  private readonly routeCache = new Map<string, RouteCacheEntry>();
   private readonly idempotencyRecords = new Map<
     string,
     StoredIdempotencyRecord & { expiresAtMs: number }
@@ -597,6 +600,11 @@ export class MemoryStore {
       etaIsOffline?: boolean;
       state?: JourneyState;
       completedAt?: string | null;
+      trafficAware?: boolean;
+      confidence?: EtaConfidence;
+      distanceRemainingM?: number | null;
+      routeGeometry?: RouteCoordinate[] | null;
+      etaCalculatedAt?: string | null;
       updatedAt: string;
     },
     event: JourneyEventRecord
@@ -610,6 +618,13 @@ export class MemoryStore {
       ...(patch.currentEta !== undefined ? { currentEta: patch.currentEta } : {}),
       ...(patch.routingSource !== undefined ? { routingSource: patch.routingSource } : {}),
       ...(patch.etaIsOffline !== undefined ? { etaIsOffline: patch.etaIsOffline } : {}),
+      ...(patch.trafficAware !== undefined ? { trafficAware: patch.trafficAware } : {}),
+      ...(patch.confidence !== undefined ? { confidence: patch.confidence } : {}),
+      ...(patch.distanceRemainingM !== undefined
+        ? { distanceRemainingM: patch.distanceRemainingM }
+        : {}),
+      ...(patch.routeGeometry !== undefined ? { routeGeometry: patch.routeGeometry } : {}),
+      ...(patch.etaCalculatedAt !== undefined ? { etaCalculatedAt: patch.etaCalculatedAt } : {}),
       ...(patch.state !== undefined ? { state: patch.state } : {}),
       ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
       updatedAt: patch.updatedAt
@@ -664,6 +679,27 @@ export class MemoryStore {
     this.geocodeCache.set(queryKey, {
       ...entry,
       results: entry.results.map((r) => ({ ...r }))
+    });
+  }
+
+  // --- Route Cache ---
+  async getCachedRoute(cacheKey: string, nowMs: number): Promise<RouteCacheEntry | null> {
+    const found = this.routeCache.get(cacheKey);
+    if (!found) return null;
+    if (found.expiresAtMs <= nowMs) {
+      this.routeCache.delete(cacheKey);
+      return null;
+    }
+    return {
+      ...found,
+      geometry: found.geometry.map((p) => [p[0], p[1]])
+    };
+  }
+
+  async setCachedRoute(entry: RouteCacheEntry): Promise<void> {
+    this.routeCache.set(entry.cacheKey, {
+      ...entry,
+      geometry: entry.geometry.map((p) => [p[0], p[1]])
     });
   }
 
@@ -758,6 +794,10 @@ export function createMemoryRepositoryBundle(
     geocodeCacheRepo: {
       get: (queryKey, nowMs) => store.getCachedGeocode(queryKey, nowMs),
       set: (queryKey, entry) => store.setCachedGeocode(queryKey, entry)
+    },
+    routeCacheRepo: {
+      get: (cacheKey, nowMs) => store.getCachedRoute(cacheKey, nowMs),
+      set: (entry) => store.setCachedRoute(entry)
     },
     idempotencyRepo: {
       get: (userId, method, path, key) => store.getIdempotencyRecord(userId, method, path, key),

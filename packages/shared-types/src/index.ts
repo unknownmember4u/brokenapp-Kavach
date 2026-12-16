@@ -116,14 +116,29 @@ export interface DestinationSearchResult {
   attribution: string;
 }
 
+export type EtaConfidence = "high" | "medium" | "low";
+export type RoutingMode = "online" | "cached" | "offline";
+export type RouteCoordinate = [number, number];
+
 export interface RoutingEstimate {
   durationSeconds: number;
   distanceMeters: number;
   estimatedArrival: string;
   routingSource: string;
+  routingMode: RoutingMode;
   etaIsOffline: boolean;
-  confidence: "high" | "moderate" | "approximate";
+  isCached: boolean;
+  trafficAware: boolean;
+  confidence: EtaConfidence;
   calculatedAt: string;
+  geometry: RouteCoordinate[];
+}
+
+export interface RoutingProviderDetail {
+  id: string;
+  kind: "commercial_traffic" | "self_hosted" | "cached" | "offline";
+  available: boolean;
+  trafficAware: boolean;
 }
 
 export interface RoutingProviderStatus {
@@ -131,6 +146,7 @@ export interface RoutingProviderStatus {
   available: boolean;
   trafficAware: boolean;
   checkedAt: string;
+  providers?: RoutingProviderDetail[];
 }
 
 export interface JourneySummary {
@@ -152,6 +168,11 @@ export interface JourneySummary {
   completedAt: string | null;
   preferredRouteMode?: RouteMode;
   updatedAt?: string;
+  trafficAware?: boolean;
+  confidence?: EtaConfidence;
+  distanceRemainingM?: number | null;
+  routeGeometry?: RouteCoordinate[] | null;
+  etaCalculatedAt?: string | null;
 }
 
 export interface EmergencyEvent {

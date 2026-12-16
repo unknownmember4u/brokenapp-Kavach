@@ -5,26 +5,48 @@ import com.kavach.core.db.JourneyProgressEntity
 import com.kavach.core.db.KavachDatabaseDao
 import com.kavach.core.db.OutboxItemEntity
 import com.kavach.core.db.UuidV7Generator
+import com.kavach.core.eta.DaoRouteCacheBackend
+import com.kavach.core.eta.EtaConfidence
+import com.kavach.core.eta.EtaConfidenceEvaluator
+import com.kavach.core.eta.EtaStabilizer
+import com.kavach.core.eta.LatLngPoint
+import com.kavach.core.eta.RecalculationPolicy
+import com.kavach.core.eta.RouteGeometryProjector
+import com.kavach.core.eta.RoutingCoordinator
+import com.kavach.core.eta.RoutingMode
 import com.kavach.core.health.DeviceHealthState
 import com.kavach.core.location.GeoMath
 import com.kavach.core.location.MovementState
 import com.kavach.core.location.ProcessedLocation
 import com.kavach.core.routing.OfflineDistanceRoutingProvider
-import com.kavach.core.routing.RoutingProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
- * Coordinates active journey lifecycle, bounded-rate progress persistence,
- * multi-observation arrival detection, and outbox synchronization enqueueing.
+ * Coordinates active journey lifecycle, route geometry projection, ETA stabilization & recalculation,
+ * bounded-rate progress persistence, multi-observation arrival detection, and outbox sync enqueueing.
  */
 class JourneyMonitor(
   private val dao: KavachDatabaseDao,
-  private val routingProvider: RoutingProvider = OfflineDistanceRoutingProvider(),
+  private val routingCoordinator: RoutingCoordinator = RoutingCoordinator(
+    onlineClient = null,
+    cachedProvider = com.kavach.core.eta.CachedRoutingProvider(DaoRouteCacheBackend(dao)),
+    offlineProvider = OfflineDistanceRoutingProvider()
+  ),
   private val arrivalDetector: ArrivalDetector = ArrivalDetector(),
+  private val stabilizer: EtaStabilizer = EtaStabilizer(),
+  private val recalculationPolicy: RecalculationPolicy = RecalculationPolicy(),
   private val progressPersistIntervalMs: Long = 10_000L
 ) {
   private var lastProgressPersistElapsedMs: Long = Long.MIN_VALUE
+  private var lastOutboxEtaWallMs: Long = Long.MIN_VALUE
+  private var lastObservedSegmentIdx: Int = 0
+  private var observedEwmaSpeedMps: Double? = null
+  private var observedSpeedSamples: Int = 0
+  private var currentRoutePoints: List<LatLngPoint> = emptyList()
 
   fun startJourney(
     destinationId: String?,
@@ -36,21 +58,30 @@ class JourneyMonitor(
     originLng: Double,
     preferredRouteMode: String,
     nowElapsedMs: Long,
-    nowWallMs: Long
+    nowWallMs: Long,
+    allowOnline: Boolean = true
   ): JourneyEntity {
     val existing = dao.getActiveJourney()
     if (existing != null) {
       throw IllegalStateException("An active journey (${existing.id}) already exists")
     }
 
-    val estimate = routingProvider.estimate(
+    val estimate = routingCoordinator.resolveRoute(
       originLat = originLat,
       originLng = originLng,
       destLat = destLat,
       destLng = destLng,
       mode = preferredRouteMode,
+      allowOnline = allowOnline,
+      recalculate = false,
       nowWallMs = nowWallMs
     )
+    val geometry = if (estimate.geometry.size >= 2) {
+      estimate.geometry
+    } else {
+      listOf(LatLngPoint(originLat, originLng), LatLngPoint(destLat, destLng))
+    }
+    val geometryJson = RouteGeometryProjector.toGeometryJson(geometry)
     val journeyId = UuidV7Generator.generate(nowWallMs)
     val journey = JourneyEntity(
       id = journeyId,
@@ -70,7 +101,11 @@ class JourneyMonitor(
       startedWallMs = nowWallMs,
       completedWallMs = null,
       preferredRouteMode = preferredRouteMode,
-      updatedWallMs = nowWallMs
+      updatedWallMs = nowWallMs,
+      trafficAware = estimate.trafficAware,
+      confidence = estimate.confidence,
+      routeGeometryJson = geometryJson,
+      etaCalculatedWallMs = nowWallMs
     )
 
     val createPayload = JSONObject().apply {
@@ -117,6 +152,21 @@ class JourneyMonitor(
     }
 
     arrivalDetector.reset()
+    stabilizer.reset()
+    recalculationPolicy.reset()
+    stabilizer.stabilize(estimate.durationSeconds, nowElapsedMs, forceImmediate = true)
+    recalculationPolicy.recordCalculated(
+      latitude = originLat,
+      longitude = originLng,
+      nowElapsedMs = nowElapsedMs,
+      isOnline = !estimate.etaIsOffline,
+      usedOnlineProvider = !estimate.etaIsOffline
+    )
+    currentRoutePoints = geometry
+    lastObservedSegmentIdx = 0
+    observedEwmaSpeedMps = null
+    observedSpeedSamples = 0
+    lastOutboxEtaWallMs = estimate.estimatedArrivalWallMs
     lastProgressPersistElapsedMs = Long.MIN_VALUE
     return journey
   }
@@ -127,23 +177,145 @@ class JourneyMonitor(
     nowElapsedMs: Long,
     nowWallMs: Long
   ): JourneyEntity? {
-    val active = dao.getActiveJourney() ?: return null
+    var active = dao.getActiveJourney() ?: return null
     val currentState = JourneyState.fromWireName(active.state)
     if (currentState.isTerminal) return active
 
-    val totalDistance = GeoMath.haversineMeters(
-      active.originLat,
-      active.originLng,
-      active.destLat,
-      active.destLng
-    ).coerceAtLeast(1.0)
-    val remainingDistance = GeoMath.haversineMeters(
-      fix.rawFix.latitude,
-      fix.rawFix.longitude,
-      active.destLat,
-      active.destLng
+    if (currentRoutePoints.size < 2) {
+      val parsed = RouteGeometryProjector.parseGeometryJson(active.routeGeometryJson)
+      currentRoutePoints = if (parsed.size >= 2) {
+        parsed
+      } else {
+        listOf(LatLngPoint(active.originLat, active.originLng), LatLngPoint(active.destLat, active.destLng))
+      }
+    }
+
+    val projection = RouteGeometryProjector.project(
+      latitude = fix.rawFix.latitude,
+      longitude = fix.rawFix.longitude,
+      route = currentRoutePoints,
+      minSegmentIndex = lastObservedSegmentIdx
     )
-    val routeProgress = (1.0 - (remainingDistance / totalDistance)).coerceIn(0.0, 1.0)
+    lastObservedSegmentIdx = projection.nearestSegmentIndex
+    val remainingDistance = projection.remainingMeters
+    val routeProgress = projection.routeProgress
+
+    if (fix.accepted) {
+      val speedVal = fix.rawFix.speedMps?.toDouble() ?: fix.impliedSpeedMps
+      if (speedVal != null && speedVal.isFinite() && speedVal in 0.4..45.0) {
+        observedEwmaSpeedMps = observedEwmaSpeedMps?.let { 0.35 * speedVal + 0.65 * it } ?: speedVal
+        observedSpeedSamples += 1
+      }
+    }
+
+    val isOnline = health.connectivityState != "offline" && health.connectivityState != "unknown"
+    val recalcDecision = recalculationPolicy.evaluate(
+      latitude = fix.rawFix.latitude,
+      longitude = fix.rawFix.longitude,
+      deviationMeters = projection.distanceToRouteMeters,
+      nowElapsedMs = nowElapsedMs,
+      nowWallMs = nowWallMs,
+      currentEtaWallMs = active.currentEtaMs,
+      isOnline = isOnline
+    )
+
+    if (fix.accepted && recalcDecision.shouldRecalculate) {
+      val resolved = routingCoordinator.resolveRoute(
+        originLat = fix.rawFix.latitude,
+        originLng = fix.rawFix.longitude,
+        destLat = active.destLat,
+        destLng = active.destLng,
+        mode = active.preferredRouteMode,
+        allowOnline = recalcDecision.allowOnlineRequest,
+        recalculate = recalcDecision.reason == "route_deviation" || recalcDecision.reason == "traffic_changed",
+        nowWallMs = nowWallMs,
+        observedSpeedMps = observedEwmaSpeedMps,
+        observedSampleCount = observedSpeedSamples
+      )
+      val nextRoute = if (resolved.geometry.size >= 2) resolved.geometry else currentRoutePoints
+      val forceImmediate =
+        recalcDecision.reason == "route_deviation" || recalcDecision.reason == "connectivity_restored"
+      val stabilized = stabilizer.stabilize(resolved.durationSeconds, nowElapsedMs, forceImmediate = forceImmediate)
+      val newEtaWallMs = nowWallMs + stabilized.durationSeconds * 1_000L
+      val routingMode = when (resolved.routingMode) {
+        "online" -> RoutingMode.ONLINE
+        "cached" -> RoutingMode.CACHED
+        else -> RoutingMode.OFFLINE
+      }
+      val etaConfidence = EtaConfidenceEvaluator.evaluate(
+        routingMode = routingMode,
+        qualityState = fix.qualityState,
+        accuracyMeters = fix.rawFix.accuracyMeters,
+        isMock = fix.rawFix.isMock,
+        deviationMeters = projection.distanceToRouteMeters,
+        etaAgeMs = 0L
+      )
+      val updatedGeomJson = RouteGeometryProjector.toGeometryJson(nextRoute)
+      if (resolved.geometry.size >= 2) {
+        currentRoutePoints = resolved.geometry
+        lastObservedSegmentIdx = 0
+      }
+
+      val shouldSyncEta =
+        lastOutboxEtaWallMs == Long.MIN_VALUE ||
+        abs(newEtaWallMs - lastOutboxEtaWallMs) >= 30_000L ||
+        resolved.routingSource != active.routingSource ||
+        etaConfidence.wireName != active.confidence
+      val outbox = if (shouldSyncEta) {
+        lastOutboxEtaWallMs = newEtaWallMs
+        val patchBody = JSONObject().apply {
+          put("currentEta", Instant.ofEpochMilli(newEtaWallMs).toString())
+          put("routingSource", resolved.routingSource)
+          put("etaIsOffline", resolved.etaIsOffline)
+          put("trafficAware", resolved.trafficAware)
+          put("confidence", etaConfidence.wireName)
+          put("distanceRemainingM", remainingDistance)
+          put("etaCalculatedAt", Instant.ofEpochMilli(nowWallMs).toString())
+          if (resolved.geometry.size >= 2) {
+            put("routeGeometry", JSONArray(updatedGeomJson))
+          }
+        }
+        val envelope = JSONObject().apply {
+          put("method", "PATCH")
+          put("path", "/api/v1/journeys/${active.id}")
+          put("body", patchBody)
+        }.toString()
+        OutboxItemEntity(
+          id = UuidV7Generator.generate(nowWallMs),
+          type = "journey.patch",
+          priority = 9,
+          payload = envelope,
+          status = "pending",
+          retryCount = 0,
+          nextAttemptAtElapsedMs = nowElapsedMs,
+          createdAtWallMs = nowWallMs,
+          expiresAtWallMs = nowWallMs + 2L * 24L * 60L * 60L * 1000L
+        )
+      } else {
+        null
+      }
+
+      dao.updateJourneyEtaTx(
+        journeyId = active.id,
+        currentEtaMs = newEtaWallMs,
+        routingSource = resolved.routingSource,
+        etaIsOffline = resolved.etaIsOffline,
+        trafficAware = resolved.trafficAware,
+        confidence = etaConfidence.wireName,
+        routeGeometryJson = if (resolved.geometry.size >= 2) updatedGeomJson else null,
+        etaCalculatedWallMs = nowWallMs,
+        outboxItem = outbox,
+        nowWallMs = nowWallMs
+      )
+      recalculationPolicy.recordCalculated(
+        latitude = fix.rawFix.latitude,
+        longitude = fix.rawFix.longitude,
+        nowElapsedMs = nowElapsedMs,
+        isOnline = isOnline,
+        usedOnlineProvider = !resolved.etaIsOffline
+      )
+      active = dao.getJourneyById(active.id) ?: active
+    }
 
     if (
       lastProgressPersistElapsedMs == Long.MIN_VALUE ||

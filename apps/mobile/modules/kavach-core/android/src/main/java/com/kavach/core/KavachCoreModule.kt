@@ -417,8 +417,47 @@ class KavachCoreModule : Module() {
         "durationSeconds" to est.durationSeconds.toDouble(),
         "estimatedArrivalWallMs" to est.estimatedArrivalWallMs.toDouble(),
         "routingSource" to est.routingSource,
+        "routingMode" to est.routingMode,
         "etaIsOffline" to est.etaIsOffline,
+        "isCached" to est.isCached,
+        "trafficAware" to est.trafficAware,
         "confidence" to est.confidence,
+        "calculatedAtWallMs" to est.calculatedAtWallMs.toDouble(),
+        "geometry" to est.geometry.map { listOf(it.longitude, it.latitude) },
+        "disclaimer" to est.disclaimer
+      )
+    }
+
+    AsyncFunction("estimateRoute") {
+      originLat: Double,
+      originLng: Double,
+      destLat: Double,
+      destLng: Double,
+      mode: String,
+      allowOnline: Boolean ->
+      val runtime = KavachCoreRuntime.getInstance(requireContext())
+      val est = runtime.routingCoordinator.resolveRoute(
+        originLat = originLat,
+        originLng = originLng,
+        destLat = destLat,
+        destLng = destLng,
+        mode = mode,
+        allowOnline = allowOnline,
+        recalculate = false,
+        nowWallMs = System.currentTimeMillis()
+      )
+      mapOf(
+        "distanceMeters" to est.distanceMeters,
+        "durationSeconds" to est.durationSeconds.toDouble(),
+        "estimatedArrivalWallMs" to est.estimatedArrivalWallMs.toDouble(),
+        "routingSource" to est.routingSource,
+        "routingMode" to est.routingMode,
+        "etaIsOffline" to est.etaIsOffline,
+        "isCached" to est.isCached,
+        "trafficAware" to est.trafficAware,
+        "confidence" to est.confidence,
+        "calculatedAtWallMs" to est.calculatedAtWallMs.toDouble(),
+        "geometry" to est.geometry.map { listOf(it.longitude, it.latitude) },
         "disclaimer" to est.disclaimer
       )
     }
@@ -635,7 +674,12 @@ class KavachCoreModule : Module() {
       "startedWallMs" to j.startedWallMs.toDouble(),
       "completedWallMs" to j.completedWallMs?.toDouble(),
       "preferredRouteMode" to j.preferredRouteMode,
-      "updatedWallMs" to j.updatedWallMs.toDouble()
+      "updatedWallMs" to j.updatedWallMs.toDouble(),
+      "trafficAware" to j.trafficAware,
+      "confidence" to j.confidence,
+      "routeGeometry" to com.kavach.core.eta.RouteGeometryProjector.parseGeometryJson(j.routeGeometryJson)
+        .map { listOf(it.longitude, it.latitude) },
+      "etaCalculatedWallMs" to j.etaCalculatedWallMs?.toDouble()
     )
   }
 

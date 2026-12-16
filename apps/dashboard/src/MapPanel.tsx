@@ -1,6 +1,7 @@
 import {
   createAccuracyCircleGeoJson,
   DisplayLocationSmoother,
+  snapCoordinateToRouteForDisplay,
   type JourneySummary,
   type LocationDisplayStatus
 } from "@kavach/shared-types";
@@ -171,6 +172,17 @@ export default function MapPanel({
               "circle-stroke-width": 2
             }
           });
+          instance.addLayer({
+            id: "kavach-destination-route-layer",
+            type: "line",
+            source: "kavach-destination-source",
+            filter: ["==", ["geometry-type"], "LineString"],
+            paint: {
+              "line-color": "#2563eb",
+              "line-width": 3,
+              "line-opacity": 0.85
+            }
+          });
         }
 
         setMapReady(true);
@@ -213,6 +225,14 @@ export default function MapPanel({
       displayStatus === "STALE"
     );
 
+    const snappedDisplay = snapCoordinateToRouteForDisplay({
+      longitude: smoothed.longitude,
+      latitude: smoothed.latitude,
+      displayStatus,
+      isMock: location.isMock,
+      route: activeJourney?.routeGeometry ?? []
+    });
+
     markerSource.setData({
       type: "FeatureCollection",
       features: [
@@ -220,10 +240,11 @@ export default function MapPanel({
           type: "Feature",
           geometry: {
             type: "Point",
-            coordinates: [smoothed.longitude, smoothed.latitude]
+            coordinates: [snappedDisplay.longitude, snappedDisplay.latitude]
           },
           properties: {
-            status: displayStatus
+            status: displayStatus,
+            snapped: snappedDisplay.snapped
           }
         }
       ]
@@ -239,7 +260,7 @@ export default function MapPanel({
     if (displayStatus !== "STALE") {
       map.easeTo({ center: [smoothed.longitude, smoothed.latitude], duration: 400 });
     }
-  }, [location, displayStatus, mapReady, renderPaused]);
+  }, [location, activeJourney, displayStatus, mapReady, renderPaused]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -253,9 +274,31 @@ export default function MapPanel({
       return;
     }
 
+    const routeCoords =
+      activeJourney.routeGeometry && activeJourney.routeGeometry.length >= 2
+        ? activeJourney.routeGeometry
+        : [
+            [activeJourney.originLongitude, activeJourney.originLatitude] as [number, number],
+            [activeJourney.destinationLongitude, activeJourney.destinationLatitude] as [
+              number,
+              number
+            ]
+          ];
+
     destSource.setData({
       type: "FeatureCollection",
       features: [
+        {
+          type: "Feature",
+          geometry: {
+            type: "LineString",
+            coordinates: routeCoords
+          },
+          properties: {
+            etaIsOffline: activeJourney.etaIsOffline,
+            trafficAware: activeJourney.trafficAware ?? false
+          }
+        },
         createAccuracyCircleGeoJson(
           activeJourney.destinationLongitude,
           activeJourney.destinationLatitude,

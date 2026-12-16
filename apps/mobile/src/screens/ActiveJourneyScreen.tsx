@@ -1,4 +1,8 @@
-import { createAccuracyCircleGeoJson } from "@kavach/shared-types";
+import {
+  classifyLocationDisplayStatus,
+  createAccuracyCircleGeoJson,
+  snapCoordinateToRouteForDisplay
+} from "@kavach/shared-types";
 import { Camera, GeoJSONSource, Layer, Map } from "@maplibre/maplibre-react-native";
 import { useEffect, useMemo } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -65,45 +69,76 @@ export function ActiveJourneyScreen({
     [journey]
   );
 
+  const routeCoords = useMemo(
+    () =>
+      journey?.routeGeometry && journey.routeGeometry.length >= 2
+        ? journey.routeGeometry
+        : journey
+          ? ([
+              [fix?.longitude ?? journey.originLng, fix?.latitude ?? journey.originLat],
+              [journey.destLng, journey.destLat]
+            ] as Array<[number, number]>)
+          : [],
+    [journey, fix]
+  );
+
+  const fixDisplayStatus = classifyLocationDisplayStatus({
+    ageMs: fix ? Math.max(0, Date.now() - fix.wallClockMs) : null,
+    accuracyMeters: fix ? fix.accuracy : null,
+    isPermissionGranted:
+      snapshot.health.fineLocationGranted || snapshot.health.coarseLocationGranted,
+    isGpsAvailable: snapshot.health.gpsState === "enabled",
+    isMock: fix?.isMock ?? false
+  });
+
+  const displayedMarker = useMemo(() => {
+    if (!fix) return null;
+    return snapCoordinateToRouteForDisplay({
+      longitude: fix.longitude,
+      latitude: fix.latitude,
+      displayStatus: fixDisplayStatus.status,
+      isMock: fix.isMock,
+      route: routeCoords
+    });
+  }, [fix, fixDisplayStatus.status, routeCoords]);
+
   const userGeoJson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
-      features: fix
+      features: displayedMarker
         ? [
             {
               type: "Feature" as const,
               geometry: {
                 type: "Point" as const,
-                coordinates: [fix.longitude, fix.latitude]
+                coordinates: [displayedMarker.longitude, displayedMarker.latitude]
               },
-              properties: {}
+              properties: { snapped: displayedMarker.snapped }
             }
           ]
         : []
     }),
-    [fix]
+    [displayedMarker]
   );
 
   const guideLineGeoJson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
-      features: journey
-        ? [
-            {
-              type: "Feature" as const,
-              geometry: {
-                type: "LineString" as const,
-                coordinates: [
-                  [fix?.longitude ?? journey.originLng, fix?.latitude ?? journey.originLat],
-                  [journey.destLng, journey.destLat]
-                ]
-              },
-              properties: {}
-            }
-          ]
-        : []
+      features:
+        journey && routeCoords.length >= 2
+          ? [
+              {
+                type: "Feature" as const,
+                geometry: {
+                  type: "LineString" as const,
+                  coordinates: routeCoords
+                },
+                properties: {}
+              }
+            ]
+          : []
     }),
-    [journey, fix]
+    [journey, routeCoords]
   );
 
   if (!journey) {
@@ -160,7 +195,14 @@ export function ActiveJourneyScreen({
         </Text>
         <Text style={styles.etaMeta}>
           ETA Source: {journey.routingSource}{" "}
-          {journey.etaIsOffline ? "(Offline Approximate)" : "(Live)"}
+          {journey.etaIsOffline ? "(Offline Approximate)" : "(Online)"} ·{" "}
+          {journey.trafficAware ? "Live Traffic" : "No Live Traffic"} · Confidence:{" "}
+          {(journey.confidence ?? "low").toUpperCase()}
+        </Text>
+        <Text style={styles.etaMeta}>
+          Updated:{" "}
+          {new Date(journey.etaCalculatedWallMs ?? journey.updatedWallMs).toLocaleTimeString()}
+          {displayedMarker?.snapped ? " · Display-only route snap" : ""}
         </Text>
       </View>
 
@@ -183,7 +225,11 @@ export function ActiveJourneyScreen({
             <Layer
               id="journey-guide-line-layer"
               type="line"
-              paint={{ "line-color": "#2563eb", "line-width": 2, "line-dasharray": [2, 2] }}
+              paint={
+                journey.routeGeometry && journey.routeGeometry.length > 2
+                  ? { "line-color": "#2563eb", "line-width": 4 }
+                  : { "line-color": "#2563eb", "line-width": 2, "line-dasharray": [2, 2] }
+              }
             />
           </GeoJSONSource>
           <GeoJSONSource id="journey-geofence-src" data={geofenceGeoJson}>

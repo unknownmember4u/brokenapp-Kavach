@@ -20,6 +20,7 @@ export function registerRoutingRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/routing/estimate`,
     preHandler: [authenticate],
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: routingEstimateRequestSchema,
       response: {
@@ -36,6 +37,7 @@ export function registerRoutingRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/routing/recalculate`,
     preHandler: [authenticate],
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       body: routingEstimateRequestSchema,
       response: {
@@ -44,7 +46,10 @@ export function registerRoutingRoutes(
     },
     handler: async (request) => {
       requireActor(request);
-      return routingProvider.estimate(request.body);
+      return routingProvider.estimate({
+        ...request.body,
+        bypassCache: request.body.bypassCache ?? true
+      });
     }
   });
 

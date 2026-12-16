@@ -8,6 +8,10 @@ import com.kavach.core.db.JourneyProgressEntity
 import com.kavach.core.db.KavachDatabaseDao
 import com.kavach.core.db.KavachSqliteOpenHelper
 import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.eta.CachedRoutingProvider
+import com.kavach.core.eta.DaoRouteCacheBackend
+import com.kavach.core.eta.HttpBackendOnlineRoutingProvider
+import com.kavach.core.eta.RoutingCoordinator
 import com.kavach.core.health.DeviceHealthCollector
 import com.kavach.core.health.DeviceHealthState
 import com.kavach.core.journey.JourneyGeofenceHelper
@@ -86,7 +90,14 @@ class KavachCoreRuntime private constructor(
   val scheduler = AdaptiveScheduler()
   val throttler = UiEventThrottler(minIntervalMs = 1_000L)
   val routingProvider = OfflineDistanceRoutingProvider()
-  val journeyMonitor = JourneyMonitor(dao, routingProvider = routingProvider)
+  val cachedRoutingProvider = CachedRoutingProvider(DaoRouteCacheBackend(dao))
+  val onlineRouteClient = HttpBackendOnlineRoutingProvider(tokenStore)
+  val routingCoordinator = RoutingCoordinator(
+    onlineClient = onlineRouteClient,
+    cachedProvider = cachedRoutingProvider,
+    offlineProvider = routingProvider
+  )
+  val journeyMonitor = JourneyMonitor(dao, routingCoordinator = routingCoordinator)
   val journeyRecoveryManager = JourneyRecoveryManager(dao, journeyMonitor)
   val geofenceHelper = JourneyGeofenceHelper(appContext)
 

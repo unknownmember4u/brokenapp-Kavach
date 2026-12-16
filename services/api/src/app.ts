@@ -17,8 +17,11 @@ import { DeviceHealthService } from "@kavach/health";
 import { DestinationService, JourneyService } from "@kavach/journeys";
 import { LocationService } from "@kavach/location";
 import {
+  CommercialTrafficRoutingProvider,
   NominatimGeocodingProvider,
   OfflineDistanceRoutingProvider,
+  RoutingCoordinator,
+  ValhallaRoutingProvider,
   type RoutingProvider
 } from "@kavach/routing";
 import type { ApiErrorEnvelope } from "@kavach/shared-types";
@@ -344,7 +347,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
 
   const destinationService = new DestinationService(repositories.destinationRepo);
-  const routingProvider = options.routingProvider ?? new OfflineDistanceRoutingProvider();
+  const routingProvider =
+    options.routingProvider ??
+    new RoutingCoordinator({
+      commercialTraffic:
+        env.TRAFFIC_ROUTING_BASE_URL && env.TRAFFIC_ROUTING_API_KEY
+          ? new CommercialTrafficRoutingProvider({
+              baseUrl: env.TRAFFIC_ROUTING_BASE_URL,
+              apiKey: env.TRAFFIC_ROUTING_API_KEY,
+              timeoutMs: env.ROUTING_TIMEOUT_MS
+            })
+          : null,
+      selfHostedValhalla: env.VALHALLA_BASE_URL
+        ? new ValhallaRoutingProvider({
+            baseUrl: env.VALHALLA_BASE_URL,
+            timeoutMs: env.ROUTING_TIMEOUT_MS
+          })
+        : null,
+      routeCache: repositories.routeCacheRepo,
+      offlineFallback: new OfflineDistanceRoutingProvider(),
+      cacheTtlMs: env.ROUTING_CACHE_TTL_MS
+    });
   const geocodingProvider =
     options.geocodingProvider ??
     new NominatimGeocodingProvider({

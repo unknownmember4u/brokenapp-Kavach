@@ -101,8 +101,13 @@ export interface NativeRouteEstimate {
   durationSeconds: number;
   estimatedArrivalWallMs: number;
   routingSource: string;
+  routingMode: "online" | "cached" | "offline";
   etaIsOffline: boolean;
-  confidence: string;
+  isCached: boolean;
+  trafficAware: boolean;
+  confidence: "high" | "medium" | "low";
+  calculatedAtWallMs: number;
+  geometry: Array<[number, number]>;
   disclaimer: string;
 }
 
@@ -135,6 +140,10 @@ export interface NativeJourney {
   completedWallMs: number | null;
   preferredRouteMode: "walking" | "driving" | "transit";
   updatedWallMs: number;
+  trafficAware?: boolean;
+  confidence?: "high" | "medium" | "low";
+  routeGeometry?: Array<[number, number]>;
+  etaCalculatedWallMs?: number | null;
 }
 
 export interface NativeJourneyProgress {
@@ -231,6 +240,14 @@ interface KavachCoreNativeModule {
     destLng: number,
     mode: "walking" | "driving" | "transit"
   ): NativeRouteEstimate;
+  estimateRoute?(
+    originLat: number,
+    originLng: number,
+    destLat: number,
+    destLng: number,
+    mode: "walking" | "driving" | "transit",
+    allowOnline: boolean
+  ): Promise<NativeRouteEstimate>;
   startJourney?(
     destinationId: string | null,
     destinationName: string,
@@ -459,16 +476,46 @@ const KavachCore = {
     const approxM = straightM * 1.25;
     const speed = input.mode === "walking" ? 1.35 : input.mode === "transit" ? 5.5 : 8.33;
     const durationSeconds = approxM > 10 ? Math.max(60, Math.round(approxM / speed)) : 0;
+    const nowWall = Date.now();
     return {
       distanceMeters: approxM,
       durationSeconds,
-      estimatedArrivalWallMs: Date.now() + durationSeconds * 1000,
+      estimatedArrivalWallMs: nowWall + durationSeconds * 1000,
       routingSource: "offline_straight_line_approx",
+      routingMode: "offline",
       etaIsOffline: true,
-      confidence: "approximate",
+      isCached: false,
+      trafficAware: false,
+      confidence: "low",
+      calculatedAtWallMs: nowWall,
+      geometry: [
+        [input.originLng, input.originLat],
+        [input.destLng, input.destLat]
+      ],
       disclaimer:
         "Offline straight-line estimate (x1.25 road factor); no live traffic or road geometry"
     };
+  },
+
+  async estimateRoute(input: {
+    originLat: number;
+    originLng: number;
+    destLat: number;
+    destLng: number;
+    mode?: "walking" | "driving" | "transit";
+    allowOnline?: boolean;
+  }): Promise<NativeRouteEstimate> {
+    if (nativeModule?.estimateRoute) {
+      return nativeModule.estimateRoute(
+        input.originLat,
+        input.originLng,
+        input.destLat,
+        input.destLng,
+        input.mode ?? "driving",
+        input.allowOnline ?? true
+      );
+    }
+    return this.estimateOfflineRoute(input);
   },
 
   startJourney(input: {
