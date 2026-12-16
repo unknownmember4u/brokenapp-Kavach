@@ -1,0 +1,128 @@
+package com.kavach.core.db
+
+/**
+ * Shared SQL statements for kavach-core DAO and JVM sqlite-jdbc tests so query behavior
+ * and retention rules are verified identically on JVM and Android SQLiteOpenHelper.
+ */
+object KavachSqlStatements {
+  const val UPSERT_APP_CONFIG = """
+    INSERT INTO app_config (key, value_json, updated_elapsed_ms)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_elapsed_ms = excluded.updated_elapsed_ms
+  """
+
+  const val SELECT_APP_CONFIG = "SELECT value_json FROM app_config WHERE key = ? LIMIT 1"
+
+  const val INSERT_LOCATION_RECORD = """
+    INSERT OR IGNORE INTO location_records (
+      id, client_seq, latitude, longitude, accuracy, altitude, speed, bearing,
+      provider, is_mock, quality_state, battery_level, network_status,
+      elapsed_realtime_ms, wall_clock_ms, synced, pinned_by_emergency
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val SELECT_LATEST_LOCATION = """
+    SELECT id, client_seq, latitude, longitude, accuracy, altitude, speed, bearing,
+      provider, is_mock, quality_state, battery_level, network_status,
+      elapsed_realtime_ms, wall_clock_ms, synced, pinned_by_emergency
+    FROM location_records
+    ORDER BY wall_clock_ms DESC, client_seq DESC
+    LIMIT 1
+  """
+
+  const val INSERT_EMERGENCY_EVENT = """
+    INSERT OR IGNORE INTO emergency_events (
+      id, event_type, journey_id, location_record_id, status,
+      activated_elapsed_ms, activated_wall_ms, resolved_wall_ms, payload_json, synced
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val PIN_LOCATION_BY_ID = """
+    UPDATE location_records SET pinned_by_emergency = 1 WHERE id = ?
+  """
+
+  const val INSERT_HEALTH_SNAPSHOT = """
+    INSERT OR REPLACE INTO device_health_snapshots (
+      id, battery_level, is_charging, gps_state, fine_location_granted,
+      background_location_granted, notifications_granted, sms_granted,
+      battery_opt_ignored, connectivity_state, last_fix_wall_ms, last_sync_wall_ms,
+      service_running, service_heartbeat_elapsed_ms, recorded_wall_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val SELECT_LATEST_HEALTH_SNAPSHOT = """
+    SELECT id, battery_level, is_charging, gps_state, fine_location_granted,
+      background_location_granted, notifications_granted, sms_granted,
+      battery_opt_ignored, connectivity_state, last_fix_wall_ms, last_sync_wall_ms,
+      service_running, service_heartbeat_elapsed_ms, recorded_wall_ms
+    FROM device_health_snapshots
+    ORDER BY recorded_wall_ms DESC
+    LIMIT 1
+  """
+
+  const val INSERT_RECOVERY_EVENT = """
+    INSERT OR IGNORE INTO recovery_events (
+      id, trigger_source, restored_sharing_enabled, restored_journey_id,
+      outcome, detail, elapsed_realtime_ms, wall_clock_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  """
+
+  const val INSERT_AUDIT_LOG = """
+    INSERT OR IGNORE INTO local_audit_log (
+      id, action, resource_type, resource_id, metadata_json, wall_clock_ms
+    ) VALUES (?, ?, ?, ?, ?, ?)
+  """
+
+  // Retention cleanup SQL: never evicts pinned_by_emergency = 1 or unsynced emergency_events.
+  const val DELETE_EXPIRED_SYNCED_LOCATIONS = """
+    DELETE FROM location_records
+    WHERE pinned_by_emergency = 0
+      AND synced = 1
+      AND wall_clock_ms < ?
+  """
+
+  const val DELETE_EXCESS_LOCATIONS = """
+    DELETE FROM location_records
+    WHERE pinned_by_emergency = 0
+      AND id NOT IN (
+        SELECT id FROM location_records
+        ORDER BY wall_clock_ms DESC, client_seq DESC
+        LIMIT ?
+      )
+  """
+
+  const val DELETE_EXPIRED_SYNCED_EMERGENCIES = """
+    DELETE FROM emergency_events
+    WHERE synced = 1
+      AND activated_wall_ms < ?
+  """
+
+  const val DELETE_EXCESS_AUDIT_LOGS = """
+    DELETE FROM local_audit_log
+    WHERE id NOT IN (
+      SELECT id FROM local_audit_log
+      ORDER BY wall_clock_ms DESC
+      LIMIT ?
+    )
+  """
+
+  const val DELETE_EXCESS_HEALTH_SNAPSHOTS = """
+    DELETE FROM device_health_snapshots
+    WHERE id NOT IN (
+      SELECT id FROM device_health_snapshots
+      ORDER BY recorded_wall_ms DESC
+      LIMIT ?
+    )
+  """
+
+  const val DELETE_EXCESS_RECOVERY_EVENTS = """
+    DELETE FROM recovery_events
+    WHERE id NOT IN (
+      SELECT id FROM recovery_events
+      ORDER BY wall_clock_ms DESC
+      LIMIT ?
+    )
+  """
+}

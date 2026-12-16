@@ -1,0 +1,144 @@
+package com.kavach.core.service
+
+import android.content.Context
+import android.os.SystemClock
+import com.kavach.core.db.KavachDatabaseDao
+import com.kavach.core.db.KavachSqliteOpenHelper
+import com.kavach.core.db.LocationRecordEntity
+import com.kavach.core.health.DeviceHealthCollector
+import com.kavach.core.health.DeviceHealthState
+import com.kavach.core.location.AdaptiveScheduler
+import com.kavach.core.location.LocationQualityPipeline
+import com.kavach.core.location.LocationQualityState
+import com.kavach.core.location.ProcessedLocation
+import com.kavach.core.location.SchedulerMode
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class CoreRuntimeStateSnapshot(
+  val sharingEnabled: Boolean,
+  val serviceRunning: Boolean,
+  val qualityState: LocationQualityState,
+  val schedulerMode: SchedulerMode,
+  val activeProvider: String,
+  val latestLocation: LocationRecordEntity?,
+  val health: DeviceHealthState,
+  val recentRecoveryEvents: List<com.kavach.core.db.RecoveryEventEntity>
+)
+
+/**
+ * Pure Kotlin UI event throttler enforcing:
+ * - Zero events emitted when activeListenerCount == 0
+ * - Maximum 1 UI update per minIntervalMs (1000 ms = 1 Hz)
+ */
+class UiEventThrottler(
+  private val minIntervalMs: Long = 1_000L
+) {
+  private var listenerCount: Int = 0
+  private var lastEmittedElapsedMs: Long = Long.MIN_VALUE
+
+  @Synchronized
+  fun setListenerCount(count: Int) {
+    listenerCount = count.coerceAtLeast(0)
+  }
+
+  @Synchronized
+  fun getListenerCount(): Int = listenerCount
+
+  @Synchronized
+  fun shouldEmit(nowElapsedMs: Long): Boolean {
+    if (listenerCount <= 0) return false
+    if (lastEmittedElapsedMs == Long.MIN_VALUE || (nowElapsedMs - lastEmittedElapsedMs) >= minIntervalMs) {
+      lastEmittedElapsedMs = nowElapsedMs
+      return true
+    }
+    return false
+  }
+}
+
+/**
+ * Singleton process coordinator owned by Kotlin (kavach-core).
+ * Works with zero JS/Hermes runtime initialized during background service or boot recovery.
+ */
+class KavachCoreRuntime private constructor(
+  private val appContext: Context
+) {
+  val dbHelper = KavachSqliteOpenHelper(appContext)
+  val dao = KavachDatabaseDao(dbHelper)
+  val healthCollector = DeviceHealthCollector(appContext, dao)
+  val pipeline = LocationQualityPipeline(phase1SyncDisabled = true)
+  val scheduler = AdaptiveScheduler()
+  val throttler = UiEventThrottler(minIntervalMs = 1_000L)
+
+  private val serviceRunning = AtomicBoolean(false)
+  private val listeners = CopyOnWriteArraySet<(CoreRuntimeStateSnapshot) -> Unit>()
+
+  @Volatile
+  var activeProviderName: String = "none"
+
+  @Volatile
+  var lastProcessedLocation: ProcessedLocation? = null
+
+  fun isServiceRunning(): Boolean = serviceRunning.get()
+
+  fun setServiceRunning(running: Boolean) {
+    serviceRunning.set(running)
+  }
+
+  fun addListener(listener: (CoreRuntimeStateSnapshot) -> Unit) {
+    listeners.add(listener)
+    throttler.setListenerCount(listeners.size)
+  }
+
+  fun removeListener(listener: (CoreRuntimeStateSnapshot) -> Unit) {
+    listeners.remove(listener)
+    throttler.setListenerCount(listeners.size)
+  }
+
+  fun clearListeners() {
+    listeners.clear()
+    throttler.setListenerCount(0)
+  }
+
+  fun emitIfAllowed(force: Boolean = false) {
+    val nowElapsed = SystemClock.elapsedRealtime()
+    if (throttler.getListenerCount() <= 0) return
+    if (!force && !throttler.shouldEmit(nowElapsed)) return
+    val snapshot = buildSnapshot()
+    for (listener in listeners) {
+      listener(snapshot)
+    }
+  }
+
+  fun buildSnapshot(): CoreRuntimeStateSnapshot {
+    val sharing = dao.isLocationSharingEnabled()
+    val running = serviceRunning.get()
+    val health = healthCollector.collect(running)
+    val quality = pipeline.evaluateCurrentState(
+      nowElapsedMs = SystemClock.elapsedRealtime(),
+      hasLocationPermission = health.fineLocationGranted || health.coarseLocationGranted,
+      gpsEnabled = health.gpsState == "enabled"
+    )
+    return CoreRuntimeStateSnapshot(
+      sharingEnabled = sharing,
+      serviceRunning = running,
+      qualityState = quality,
+      schedulerMode = scheduler.currentMode,
+      activeProvider = activeProviderName,
+      latestLocation = dao.getLatestLocationRecord(),
+      health = health,
+      recentRecoveryEvents = dao.getRecentRecoveryEvents(10)
+    )
+  }
+
+  companion object {
+    @Volatile
+    private var instance: KavachCoreRuntime? = null
+
+    fun getInstance(context: Context): KavachCoreRuntime {
+      return instance ?: synchronized(this) {
+        instance ?: KavachCoreRuntime(context.applicationContext).also { instance = it }
+      }
+    }
+  }
+}

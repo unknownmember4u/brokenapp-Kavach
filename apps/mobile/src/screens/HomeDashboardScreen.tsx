@@ -1,0 +1,192 @@
+import { useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { NativeCoreStateSnapshot } from "../../modules/kavach-core";
+
+interface HomeDashboardScreenProps {
+  snapshot: NativeCoreStateSnapshot;
+  onToggleSharing: (enabled: boolean) => void;
+  onOpenDiagnostics: () => void;
+  onOpenMapSpike: () => void;
+  onRevisitOnboarding: () => void;
+}
+
+export function HomeDashboardScreen({
+  snapshot,
+  onToggleSharing,
+  onOpenDiagnostics,
+  onOpenMapSpike,
+  onRevisitOnboarding
+}: HomeDashboardScreenProps) {
+  const [confirmDisableStep, setConfirmDisableStep] = useState(false);
+
+  const handleEnableSharing = () => {
+    setConfirmDisableStep(false);
+    onToggleSharing(true);
+  };
+
+  const handleFirstDisableTap = () => {
+    setConfirmDisableStep(true);
+  };
+
+  const handleConfirmDisableTap = () => {
+    setConfirmDisableStep(false);
+    onToggleSharing(false);
+  };
+
+  const fix = snapshot.latestLocation;
+  const indicatorTitle = snapshot.sharingEnabled
+    ? snapshot.serviceRunning
+      ? "SHARING ACTIVE (Native Foreground Service)"
+      : "SHARING ENABLED — SERVICE STOPPED (Check Diagnostics)"
+    : "SHARING PAUSED";
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      <View
+        testID="sharing-indicator-banner"
+        style={[
+          styles.banner,
+          snapshot.sharingEnabled
+            ? snapshot.serviceRunning
+              ? styles.bannerActive
+              : styles.bannerDegraded
+            : styles.bannerPaused
+        ]}
+      >
+        <Text style={styles.bannerTitle}>{indicatorTitle}</Text>
+        <Text style={styles.bannerSub}>
+          Scheduler: {snapshot.schedulerMode} · Provider: {snapshot.activeProvider} · Quality:{" "}
+          {snapshot.qualityState}
+        </Text>
+      </View>
+
+      {!snapshot.sharingEnabled ? (
+        <Pressable testID="enable-sharing-btn" style={styles.startBtn} onPress={handleEnableSharing}>
+          <Text style={styles.btnText}>Start Location Sharing</Text>
+        </Pressable>
+      ) : !confirmDisableStep ? (
+        <Pressable
+          testID="disable-sharing-step1-btn"
+          style={styles.pauseBtn}
+          onPress={handleFirstDisableTap}
+        >
+          <Text style={styles.btnText}>Pause Location Sharing (Tap 1 of 2)</Text>
+        </Pressable>
+      ) : (
+        <View style={styles.confirmRow}>
+          <Pressable
+            testID="disable-sharing-step2-btn"
+            style={[styles.confirmBtn, styles.confirmStopBtn]}
+            onPress={handleConfirmDisableTap}
+          >
+            <Text style={styles.btnText}>Confirm Stop Sharing (Tap 2)</Text>
+          </Pressable>
+          <Pressable
+            testID="cancel-disable-btn"
+            style={[styles.confirmBtn, styles.keepSharingBtn]}
+            onPress={() => setConfirmDisableStep(false)}
+          >
+            <Text style={styles.secondaryBtnText}>Keep Sharing</Text>
+          </Pressable>
+        </View>
+      )}
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Latest Local Fix (SQLite-Persisted)</Text>
+        {fix ? (
+          <>
+            <Text style={styles.value}>
+              {fix.latitude.toFixed(6)}, {fix.longitude.toFixed(6)}
+            </Text>
+            <Text style={styles.meta}>
+              Accuracy: ±{Math.round(fix.accuracy)} m · Quality: {fix.qualityState}
+              {fix.isMock ? " · MOCK LOCATION DETECTED" : ""}
+            </Text>
+            <Text style={styles.meta}>
+              Provider: {fix.provider} · Seq #{fix.clientSeq} · Synced: {String(fix.synced)} (Phase
+              1 local-only)
+            </Text>
+          </>
+        ) : (
+          <Text style={styles.meta}>
+            No location fix recorded yet ({snapshot.qualityState}). Start sharing to acquire GPS
+            fixes locally.
+          </Text>
+        )}
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Device Summary</Text>
+        <Text style={styles.meta}>
+          Battery: {snapshot.health.batteryLevel}% (
+          {snapshot.health.isCharging ? "Charging" : "Discharging"}) · GPS:{" "}
+          {snapshot.health.gpsState}
+        </Text>
+        <Text style={styles.meta}>
+          Network (OS state only): {snapshot.health.connectivityState} · Warnings:{" "}
+          {snapshot.health.warnings.length}
+        </Text>
+      </View>
+
+      <View style={styles.navRow}>
+        <Pressable style={styles.navBtn} onPress={onOpenDiagnostics}>
+          <Text style={styles.navBtnText}>Diagnostics</Text>
+        </Pressable>
+        <Pressable style={styles.navBtn} onPress={onOpenMapSpike}>
+          <Text style={styles.navBtnText}>Map Spike</Text>
+        </Pressable>
+        <Pressable style={styles.navBtn} onPress={onRevisitOnboarding}>
+          <Text style={styles.navBtnText}>Permissions</Text>
+        </Pressable>
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { padding: 16, gap: 12 },
+  banner: { padding: 14, borderRadius: 10, borderWidth: 1, gap: 4 },
+  bannerActive: { backgroundColor: "#ecfdf5", borderColor: "#059669" },
+  bannerDegraded: { backgroundColor: "#fffbeb", borderColor: "#d97706" },
+  bannerPaused: { backgroundColor: "#f1f5f9", borderColor: "#64748b" },
+  bannerTitle: { fontSize: 15, fontWeight: "700", color: "#0f172a" },
+  bannerSub: { fontSize: 12, color: "#334155" },
+  startBtn: {
+    backgroundColor: "#047857",
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: "center"
+  },
+  pauseBtn: {
+    backgroundColor: "#b45309",
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: "center"
+  },
+  confirmRow: { flexDirection: "row", gap: 8 },
+  confirmBtn: { flex: 1, paddingVertical: 14, borderRadius: 10, alignItems: "center" },
+  confirmStopBtn: { backgroundColor: "#b91c1c" },
+  keepSharingBtn: { backgroundColor: "#e2e8f0" },
+  btnText: { color: "#ffffff", fontWeight: "700", fontSize: 14 },
+  secondaryBtnText: { color: "#0f172a", fontWeight: "700", fontSize: 14 },
+  card: {
+    backgroundColor: "#ffffff",
+    borderRadius: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+    gap: 4
+  },
+  cardTitle: { fontSize: 14, fontWeight: "700", color: "#0f172a" },
+  value: { fontSize: 16, fontWeight: "700", color: "#0f172a" },
+  meta: { fontSize: 12, color: "#475569", lineHeight: 17 },
+  navRow: { flexDirection: "row", gap: 8 },
+  navBtn: {
+    flex: 1,
+    backgroundColor: "#0f172a",
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: "center"
+  },
+  navBtnText: { color: "#ffffff", fontWeight: "600", fontSize: 13 }
+});

@@ -1,71 +1,92 @@
-import { classifyHorizontalAccuracy } from "@kavach/shared-types";
 import { StatusBar } from "expo-status-bar";
-import { StyleSheet, Text, View } from "react-native";
-import KavachCore from "../modules/kavach-core";
+import { useCallback, useEffect, useState } from "react";
+import { SafeAreaView, StyleSheet, Text, View } from "react-native";
+import KavachCore, { type NativeCoreStateSnapshot } from "../modules/kavach-core";
+import { DiagnosticsScreen } from "./screens/DiagnosticsScreen";
+import { HomeDashboardScreen } from "./screens/HomeDashboardScreen";
+import { MapFeasibilityScreen } from "./screens/MapFeasibilityScreen";
+import { OnboardingScreen } from "./screens/OnboardingScreen";
+
+type ScreenRoute = "onboarding" | "home" | "diagnostics" | "map_spike";
 
 export function App() {
   const pingResult = KavachCore.ping();
-  const coreStatus = KavachCore.getCoreStatus();
-  const sampleQuality = classifyHorizontalAccuracy(12);
+  const [route, setRoute] = useState<ScreenRoute>(() =>
+    KavachCore.isOnboardingCompleted() ? "home" : "onboarding"
+  );
+  const [snapshot, setSnapshot] = useState<NativeCoreStateSnapshot>(() =>
+    KavachCore.getCurrentState()
+  );
+
+  const refreshState = useCallback(() => {
+    setSnapshot(KavachCore.getCurrentState());
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = KavachCore.subscribeToStateUpdates((next) => {
+      setSnapshot(next);
+    });
+    return unsubscribe;
+  }, []);
+
+  const handleToggleSharing = useCallback((enabled: boolean) => {
+    const next = KavachCore.setLocationSharingEnabled(enabled);
+    setSnapshot(next);
+  }, []);
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.root}>
       <StatusBar style="dark" />
-      <Text style={styles.title}>KAVACH</Text>
-      <Text style={styles.subtitle}>Presence Beyond Distance · Phase 0 Foundation</Text>
-      <View style={styles.card}>
-        <Text style={styles.label}>Native Bridge Ping:</Text>
-        <Text testID="kavach-ping-output" style={styles.value}>
+      <View style={styles.topStrip}>
+        <Text testID="kavach-ping-output" style={styles.pingText}>
           {pingResult.ok ? "PONG" : "UNAVAILABLE"} · {pingResult.pong} v{pingResult.version} (
           {Math.round(pingResult.elapsedRealtimeMs)} ms monotonic)
         </Text>
-        <Text style={styles.label}>Native Core Module:</Text>
-        <Text style={styles.value}>
-          {coreStatus.moduleName} (jsRequired={String(coreStatus.jsEngineRequiredForSafety)})
-        </Text>
-        <Text style={styles.label}>Sample Accuracy Class:</Text>
-        <Text style={styles.value}>{sampleQuality}</Text>
       </View>
-    </View>
+
+      {route === "onboarding" ? (
+        <OnboardingScreen
+          onComplete={() => {
+            refreshState();
+            setRoute("home");
+          }}
+        />
+      ) : route === "diagnostics" ? (
+        <DiagnosticsScreen
+          snapshot={snapshot}
+          onRefresh={refreshState}
+          onBack={() => setRoute("home")}
+        />
+      ) : route === "map_spike" ? (
+        <MapFeasibilityScreen snapshot={snapshot} onBack={() => setRoute("home")} />
+      ) : (
+        <HomeDashboardScreen
+          snapshot={snapshot}
+          onToggleSharing={handleToggleSharing}
+          onOpenDiagnostics={() => {
+            refreshState();
+            setRoute("diagnostics");
+          }}
+          onOpenMapSpike={() => setRoute("map_spike")}
+          onRevisitOnboarding={() => setRoute("onboarding")}
+        />
+      )}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#f8fafc",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 24
+  root: { flex: 1, backgroundColor: "#f8fafc" },
+  topStrip: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: "#e2e8f0",
+    borderBottomWidth: 1,
+    borderBottomColor: "#cbd5e1"
   },
-  title: {
-    fontSize: 28,
-    fontWeight: "700",
-    color: "#0f172a"
-  },
-  subtitle: {
-    fontSize: 14,
-    color: "#475569",
-    marginTop: 4,
-    marginBottom: 20
-  },
-  card: {
-    width: "100%",
-    backgroundColor: "#ffffff",
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "#cbd5e1"
-  },
-  label: {
-    fontSize: 12,
-    color: "#64748b",
-    marginTop: 8
-  },
-  value: {
-    fontSize: 14,
+  pingText: {
+    fontSize: 11,
     fontWeight: "600",
-    color: "#0f172a",
-    marginTop: 2
+    color: "#334155"
   }
 });

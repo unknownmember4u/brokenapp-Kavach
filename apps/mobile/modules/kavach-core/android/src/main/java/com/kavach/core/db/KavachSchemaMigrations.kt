@@ -12,7 +12,7 @@ data class SchemaMigration(
 )
 
 object KavachSchemaMigrations {
-  const val CURRENT_VERSION: Int = 1
+  const val CURRENT_VERSION: Int = 2
 
   val migrations: List<SchemaMigration> = listOf(
     SchemaMigration(
@@ -215,6 +215,59 @@ object KavachSchemaMigrations {
         )
         """.trimIndent()
       )
+    ),
+    SchemaMigration(
+      version = 2,
+      name = "0002_phase1_health_and_recovery",
+      statements = listOf(
+        """
+        CREATE TABLE IF NOT EXISTS device_health_snapshots (
+          id TEXT PRIMARY KEY,
+          battery_level INTEGER NOT NULL,
+          is_charging INTEGER NOT NULL,
+          gps_state TEXT NOT NULL,
+          fine_location_granted INTEGER NOT NULL,
+          background_location_granted INTEGER NOT NULL,
+          notifications_granted INTEGER NOT NULL,
+          sms_granted INTEGER NOT NULL,
+          battery_opt_ignored INTEGER NOT NULL,
+          connectivity_state TEXT NOT NULL,
+          last_fix_wall_ms INTEGER,
+          last_sync_wall_ms INTEGER,
+          service_running INTEGER NOT NULL,
+          service_heartbeat_elapsed_ms INTEGER,
+          recorded_wall_ms INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_device_health_snapshots_time
+          ON device_health_snapshots(recorded_wall_ms DESC)
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS recovery_events (
+          id TEXT PRIMARY KEY,
+          trigger_source TEXT NOT NULL,
+          restored_sharing_enabled INTEGER NOT NULL,
+          restored_journey_id TEXT,
+          outcome TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          elapsed_realtime_ms INTEGER NOT NULL,
+          wall_clock_ms INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_recovery_events_time
+          ON recovery_events(wall_clock_ms DESC)
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_location_records_retention
+          ON location_records(pinned_by_emergency, synced, wall_clock_ms DESC)
+        """.trimIndent(),
+        """
+        CREATE INDEX IF NOT EXISTS idx_emergency_events_retention
+          ON emergency_events(synced, activated_wall_ms DESC)
+        """.trimIndent()
+      )
     )
   )
 
@@ -223,4 +276,3 @@ object KavachSchemaMigrations {
     return migrations.filter { it.version in (oldVersion + 1)..newVersion }.sortedBy { it.version }
   }
 }
-

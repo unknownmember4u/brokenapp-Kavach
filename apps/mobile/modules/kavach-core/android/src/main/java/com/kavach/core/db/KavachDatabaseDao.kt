@@ -1,0 +1,389 @@
+package com.kavach.core.db
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
+import java.util.UUID
+
+data class LocationRecordEntity(
+  val id: String,
+  val clientSeq: Long,
+  val latitude: Double,
+  val longitude: Double,
+  val accuracy: Double,
+  val altitude: Double?,
+  val speed: Double?,
+  val bearing: Double?,
+  val provider: String,
+  val isMock: Boolean,
+  val qualityState: String,
+  val batteryLevel: Int,
+  val networkStatus: String,
+  val elapsedRealtimeMs: Long,
+  val wallClockMs: Long,
+  val synced: Boolean = false,
+  val pinnedByEmergency: Boolean = false
+)
+
+data class EmergencyEventEntity(
+  val id: String,
+  val eventType: String,
+  val journeyId: String?,
+  val locationRecordId: String?,
+  val status: String,
+  val activatedElapsedMs: Long,
+  val activatedWallMs: Long,
+  val resolvedWallMs: Long?,
+  val payloadJson: String,
+  val synced: Boolean = false
+)
+
+data class DeviceHealthEntity(
+  val id: String,
+  val batteryLevel: Int,
+  val isCharging: Boolean,
+  val gpsState: String,
+  val fineLocationGranted: Boolean,
+  val backgroundLocationGranted: Boolean,
+  val notificationsGranted: Boolean,
+  val smsGranted: Boolean,
+  val batteryOptIgnored: Boolean,
+  val connectivityState: String,
+  val lastFixWallMs: Long?,
+  val lastSyncWallMs: Long?,
+  val serviceRunning: Boolean,
+  val serviceHeartbeatElapsedMs: Long?,
+  val recordedWallMs: Long
+)
+
+data class RecoveryEventEntity(
+  val id: String,
+  val triggerSource: String,
+  val restoredSharingEnabled: Boolean,
+  val restoredJourneyId: String?,
+  val outcome: String,
+  val detail: String,
+  val elapsedRealtimeMs: Long,
+  val wallClockMs: Long
+)
+
+/**
+ * Thread-safe DAO layer owning all writes to KAVACH's local SQLite database.
+ * Uses WAL, explicit transactions, and deterministic retention cleanup.
+ */
+class KavachDatabaseDao(
+  private val helper: KavachSqliteOpenHelper
+) {
+  constructor(context: Context) : this(KavachSqliteOpenHelper(context.applicationContext))
+
+  fun setConfigValue(key: String, valueJson: String, elapsedMs: Long) {
+    inTransaction { db ->
+      db.execSQL(
+        KavachSqlStatements.UPSERT_APP_CONFIG,
+        arrayOf<Any>(key, valueJson, elapsedMs)
+      )
+    }
+  }
+
+  fun getConfigValue(key: String): String? {
+    val db = helper.readableDatabase
+    db.rawQuery(KavachSqlStatements.SELECT_APP_CONFIG, arrayOf(key)).use { cursor ->
+      return if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+  }
+
+  fun isLocationSharingEnabled(): Boolean {
+    return getConfigValue(CONFIG_SHARING_ENABLED) == "true"
+  }
+
+  fun setLocationSharingEnabled(enabled: Boolean, elapsedMs: Long) {
+    setConfigValue(CONFIG_SHARING_ENABLED, if (enabled) "true" else "false", elapsedMs)
+  }
+
+  fun getActiveJourneyId(): String? {
+    val raw = getConfigValue(CONFIG_ACTIVE_JOURNEY_ID) ?: return null
+    return raw.ifBlank { null }
+  }
+
+  fun getLastSyncWallMs(): Long? {
+    return getConfigValue(CONFIG_LAST_SYNC_WALL_MS)?.toLongOrNull()
+  }
+
+  fun getServiceHeartbeatElapsedMs(): Long? {
+    return getConfigValue(CONFIG_SERVICE_HEARTBEAT_ELAPSED_MS)?.toLongOrNull()
+  }
+
+  fun updateServiceHeartbeat(elapsedMs: Long) {
+    setConfigValue(CONFIG_SERVICE_HEARTBEAT_ELAPSED_MS, elapsedMs.toString(), elapsedMs)
+  }
+
+  fun nextClientSeq(): Long {
+    var nextSeq = 1L
+    inTransaction { db ->
+      db.rawQuery("SELECT COALESCE(MAX(client_seq), 0) + 1 FROM location_records", null).use { c ->
+        if (c.moveToFirst()) {
+          nextSeq = c.getLong(0)
+        }
+      }
+    }
+    return nextSeq
+  }
+
+  fun insertLocationRecord(record: LocationRecordEntity) {
+    inTransaction { db ->
+      db.compileStatement(KavachSqlStatements.INSERT_LOCATION_RECORD).use { stmt ->
+        bindLocationInsert(stmt, record)
+        stmt.executeInsert()
+      }
+    }
+  }
+
+  fun getLatestLocationRecord(): LocationRecordEntity? {
+    val db = helper.readableDatabase
+    db.rawQuery(KavachSqlStatements.SELECT_LATEST_LOCATION, null).use { c ->
+      if (!c.moveToFirst()) return null
+      return LocationRecordEntity(
+        id = c.getString(0),
+        clientSeq = c.getLong(1),
+        latitude = c.getDouble(2),
+        longitude = c.getDouble(3),
+        accuracy = c.getDouble(4),
+        altitude = if (c.isNull(5)) null else c.getDouble(5),
+        speed = if (c.isNull(6)) null else c.getDouble(6),
+        bearing = if (c.isNull(7)) null else c.getDouble(7),
+        provider = c.getString(8),
+        isMock = c.getInt(9) != 0,
+        qualityState = c.getString(10),
+        batteryLevel = c.getInt(11),
+        networkStatus = c.getString(12),
+        elapsedRealtimeMs = c.getLong(13),
+        wallClockMs = c.getLong(14),
+        synced = c.getInt(15) != 0,
+        pinnedByEmergency = c.getInt(16) != 0
+      )
+    }
+  }
+
+  fun getLocationRecordCount(): Long {
+    val db = helper.readableDatabase
+    db.rawQuery("SELECT COUNT(*) FROM location_records", null).use { c ->
+      return if (c.moveToFirst()) c.getLong(0) else 0L
+    }
+  }
+
+  fun insertEmergencyEventAndPinLocation(event: EmergencyEventEntity) {
+    inTransaction { db ->
+      db.compileStatement(KavachSqlStatements.INSERT_EMERGENCY_EVENT).use { stmt ->
+        stmt.bindString(1, event.id)
+        stmt.bindString(2, event.eventType)
+        if (event.journeyId != null) stmt.bindString(3, event.journeyId) else stmt.bindNull(3)
+        if (event.locationRecordId != null) {
+          stmt.bindString(4, event.locationRecordId)
+        } else {
+          stmt.bindNull(4)
+        }
+        stmt.bindString(5, event.status)
+        stmt.bindLong(6, event.activatedElapsedMs)
+        stmt.bindLong(7, event.activatedWallMs)
+        if (event.resolvedWallMs != null) {
+          stmt.bindLong(8, event.resolvedWallMs)
+        } else {
+          stmt.bindNull(8)
+        }
+        stmt.bindString(9, event.payloadJson)
+        stmt.bindLong(10, if (event.synced) 1L else 0L)
+        stmt.executeInsert()
+      }
+      if (event.locationRecordId != null) {
+        db.execSQL(KavachSqlStatements.PIN_LOCATION_BY_ID, arrayOf<Any>(event.locationRecordId))
+      }
+    }
+  }
+
+  fun insertDeviceHealthSnapshot(snapshot: DeviceHealthEntity) {
+    inTransaction { db ->
+      db.compileStatement(KavachSqlStatements.INSERT_HEALTH_SNAPSHOT).use { stmt ->
+        stmt.bindString(1, snapshot.id)
+        stmt.bindLong(2, snapshot.batteryLevel.toLong())
+        stmt.bindLong(3, if (snapshot.isCharging) 1L else 0L)
+        stmt.bindString(4, snapshot.gpsState)
+        stmt.bindLong(5, if (snapshot.fineLocationGranted) 1L else 0L)
+        stmt.bindLong(6, if (snapshot.backgroundLocationGranted) 1L else 0L)
+        stmt.bindLong(7, if (snapshot.notificationsGranted) 1L else 0L)
+        stmt.bindLong(8, if (snapshot.smsGranted) 1L else 0L)
+        stmt.bindLong(9, if (snapshot.batteryOptIgnored) 1L else 0L)
+        stmt.bindString(10, snapshot.connectivityState)
+        if (snapshot.lastFixWallMs != null) stmt.bindLong(11, snapshot.lastFixWallMs) else stmt.bindNull(11)
+        if (snapshot.lastSyncWallMs != null) stmt.bindLong(12, snapshot.lastSyncWallMs) else stmt.bindNull(12)
+        stmt.bindLong(13, if (snapshot.serviceRunning) 1L else 0L)
+        if (snapshot.serviceHeartbeatElapsedMs != null) {
+          stmt.bindLong(14, snapshot.serviceHeartbeatElapsedMs)
+        } else {
+          stmt.bindNull(14)
+        }
+        stmt.bindLong(15, snapshot.recordedWallMs)
+        stmt.executeInsert()
+      }
+    }
+  }
+
+  fun getLatestDeviceHealthSnapshot(): DeviceHealthEntity? {
+    val db = helper.readableDatabase
+    db.rawQuery(KavachSqlStatements.SELECT_LATEST_HEALTH_SNAPSHOT, null).use { c ->
+      if (!c.moveToFirst()) return null
+      return DeviceHealthEntity(
+        id = c.getString(0),
+        batteryLevel = c.getInt(1),
+        isCharging = c.getInt(2) != 0,
+        gpsState = c.getString(3),
+        fineLocationGranted = c.getInt(4) != 0,
+        backgroundLocationGranted = c.getInt(5) != 0,
+        notificationsGranted = c.getInt(6) != 0,
+        smsGranted = c.getInt(7) != 0,
+        batteryOptIgnored = c.getInt(8) != 0,
+        connectivityState = c.getString(9),
+        lastFixWallMs = if (c.isNull(10)) null else c.getLong(10),
+        lastSyncWallMs = if (c.isNull(11)) null else c.getLong(11),
+        serviceRunning = c.getInt(12) != 0,
+        serviceHeartbeatElapsedMs = if (c.isNull(13)) null else c.getLong(13),
+        recordedWallMs = c.getLong(14)
+      )
+    }
+  }
+
+  fun insertRecoveryEvent(event: RecoveryEventEntity) {
+    inTransaction { db ->
+      db.compileStatement(KavachSqlStatements.INSERT_RECOVERY_EVENT).use { stmt ->
+        stmt.bindString(1, event.id)
+        stmt.bindString(2, event.triggerSource)
+        stmt.bindLong(3, if (event.restoredSharingEnabled) 1L else 0L)
+        if (event.restoredJourneyId != null) {
+          stmt.bindString(4, event.restoredJourneyId)
+        } else {
+          stmt.bindNull(4)
+        }
+        stmt.bindString(5, event.outcome)
+        stmt.bindString(6, event.detail)
+        stmt.bindLong(7, event.elapsedRealtimeMs)
+        stmt.bindLong(8, event.wallClockMs)
+        stmt.executeInsert()
+      }
+    }
+  }
+
+  fun getRecentRecoveryEvents(limit: Int = 20): List<RecoveryEventEntity> {
+    val db = helper.readableDatabase
+    val results = mutableListOf<RecoveryEventEntity>()
+    db.rawQuery(
+      """
+      SELECT id, trigger_source, restored_sharing_enabled, restored_journey_id,
+        outcome, detail, elapsed_realtime_ms, wall_clock_ms
+      FROM recovery_events
+      ORDER BY wall_clock_ms DESC
+      LIMIT ?
+      """.trimIndent(),
+      arrayOf(limit.coerceIn(1, 100).toString())
+    ).use { c ->
+      while (c.moveToNext()) {
+        results.add(
+          RecoveryEventEntity(
+            id = c.getString(0),
+            triggerSource = c.getString(1),
+            restoredSharingEnabled = c.getInt(2) != 0,
+            restoredJourneyId = if (c.isNull(3)) null else c.getString(3),
+            outcome = c.getString(4),
+            detail = c.getString(5),
+            elapsedRealtimeMs = c.getLong(6),
+            wallClockMs = c.getLong(7)
+          )
+        )
+      }
+    }
+    return results
+  }
+
+  fun insertAuditLog(
+    action: String,
+    resourceType: String,
+    resourceId: String,
+    metadataJson: String,
+    wallClockMs: Long
+  ) {
+    inTransaction { db ->
+      db.execSQL(
+        KavachSqlStatements.INSERT_AUDIT_LOG,
+        arrayOf<Any>(
+          UUID.randomUUID().toString(),
+          action,
+          resourceType,
+          resourceId,
+          metadataJson,
+          wallClockMs
+        )
+      )
+    }
+  }
+
+  fun runRetentionCleanup(nowWallMs: Long) {
+    val locationCutoff = nowWallMs - KavachRetentionPolicy.LOCATION_RETENTION_MS
+    val emergencyCutoff = nowWallMs - KavachRetentionPolicy.EMERGENCY_RETENTION_MS
+    inTransaction { db ->
+      db.execSQL(KavachSqlStatements.DELETE_EXPIRED_SYNCED_LOCATIONS, arrayOf<Any>(locationCutoff))
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXCESS_LOCATIONS,
+        arrayOf<Any>(KavachRetentionPolicy.MAX_LOCATION_RECORDS)
+      )
+      db.execSQL(KavachSqlStatements.DELETE_EXPIRED_SYNCED_EMERGENCIES, arrayOf<Any>(emergencyCutoff))
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXCESS_AUDIT_LOGS,
+        arrayOf<Any>(KavachRetentionPolicy.LOCAL_AUDIT_MAX_ROWS)
+      )
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXCESS_HEALTH_SNAPSHOTS,
+        arrayOf<Any>(KavachRetentionPolicy.DEVICE_HEALTH_MAX_ROWS)
+      )
+      db.execSQL(
+        KavachSqlStatements.DELETE_EXCESS_RECOVERY_EVENTS,
+        arrayOf<Any>(KavachRetentionPolicy.RECOVERY_EVENTS_MAX_ROWS)
+      )
+    }
+  }
+
+  private inline fun inTransaction(block: (SQLiteDatabase) -> Unit) {
+    val db = helper.writableDatabase
+    db.beginTransaction()
+    try {
+      block(db)
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  private fun bindLocationInsert(stmt: SQLiteStatement, record: LocationRecordEntity) {
+    stmt.bindString(1, record.id)
+    stmt.bindLong(2, record.clientSeq)
+    stmt.bindDouble(3, record.latitude)
+    stmt.bindDouble(4, record.longitude)
+    stmt.bindDouble(5, record.accuracy)
+    if (record.altitude != null) stmt.bindDouble(6, record.altitude) else stmt.bindNull(6)
+    if (record.speed != null) stmt.bindDouble(7, record.speed) else stmt.bindNull(7)
+    if (record.bearing != null) stmt.bindDouble(8, record.bearing) else stmt.bindNull(8)
+    stmt.bindString(9, record.provider)
+    stmt.bindLong(10, if (record.isMock) 1L else 0L)
+    stmt.bindString(11, record.qualityState)
+    stmt.bindLong(12, record.batteryLevel.toLong())
+    stmt.bindString(13, record.networkStatus)
+    stmt.bindLong(14, record.elapsedRealtimeMs)
+    stmt.bindLong(15, record.wallClockMs)
+    stmt.bindLong(16, if (record.synced) 1L else 0L)
+    stmt.bindLong(17, if (record.pinnedByEmergency) 1L else 0L)
+  }
+
+  companion object {
+    const val CONFIG_SHARING_ENABLED = "sharing_enabled"
+    const val CONFIG_ACTIVE_JOURNEY_ID = "active_journey_id"
+    const val CONFIG_LAST_SYNC_WALL_MS = "last_sync_wall_ms"
+    const val CONFIG_SERVICE_HEARTBEAT_ELAPSED_MS = "service_heartbeat_elapsed_ms"
+  }
+}
