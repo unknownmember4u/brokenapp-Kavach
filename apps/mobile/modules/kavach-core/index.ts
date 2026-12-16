@@ -303,8 +303,7 @@ interface KavachCoreNativeModule {
     longitude: number,
     geofenceRadiusM: number,
     preferredRouteMode: "walking" | "driving" | "transit",
-    category: "home" | "college" | "work" | "custom",
-    isDefault: boolean
+    category: "home" | "college" | "work" | "custom"
   ): NativeSavedDestination;
   deleteDestination?(id: string): boolean;
   listRecentDestinations?(): NativeRecentDestination[];

@@ -1,4 +1,8 @@
-{$KAVACH_DOMAIN:localhost} {
+{
+  email {$ACME_EMAIL}
+}
+
+{$KAVACH_DOMAIN} {
   encode zstd gzip
 
   header {

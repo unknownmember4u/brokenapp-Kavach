@@ -401,10 +401,10 @@ class KavachCoreModule : Module() {
       longitude: Double,
       geofenceRadiusM: Int,
       preferredRouteMode: String,
-      category: String,
-      isDefault: Boolean ->
+      category: String ->
       val runtime = KavachCoreRuntime.getInstance(requireContext())
       val destId = if (id.isNullOrBlank()) UUID.randomUUID().toString() else id
+      val isDefault = category != "custom"
       val entity = SavedDestinationEntity(
         id = destId,
         name = name.trim(),
@@ -672,7 +672,7 @@ class KavachCoreModule : Module() {
         runtime.dao.setLocationSharingEnabled(true, nowElapsed)
       }
       LocationWatchdogWorker.ensureScheduled(ctx)
-      LocationForegroundService.startFromUser(ctx)
+      LocationForegroundService.startFromForeground(ctx)
       if (runtime.tokenStore.getSession() != null) {
         SyncWorker.enqueueImmediateSync(ctx)
       }

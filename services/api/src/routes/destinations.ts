@@ -87,6 +87,7 @@ export function registerDestinationRoutes(
     method: "GET",
     url: `${API_BASE_PATH}/destinations/search`,
     preHandler: [authenticate],
+    config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
     schema: {
       querystring: destinationSearchQuerySchema,
       response: {

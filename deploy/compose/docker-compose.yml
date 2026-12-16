@@ -53,6 +53,29 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
 
+  migrate:
+    build:
+      context: ../..
+      dockerfile: services/api/Dockerfile
+    restart: "no"
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kavach}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kavach}
+    command: ["node", "services/api/dist/migrate.js"]
+    networks:
+      - kavach_internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build:
       context: ../..
@@ -75,13 +98,31 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: postgresql://${POSTGRES_USER:-kavach}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kavach}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      PROVISIONING_SECRET: ${PROVISIONING_SECRET:-}
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-kavach-ed25519-prod-1}
+      JWT_PRIVATE_KEY_PEM: ${JWT_PRIVATE_KEY_PEM:?Set JWT_PRIVATE_KEY_PEM in .env}
+      JWT_PUBLIC_KEY_PEM: ${JWT_PUBLIC_KEY_PEM:?Set JWT_PUBLIC_KEY_PEM in .env}
+      JWT_RETIRED_PUBLIC_KEYS_JSON: ${JWT_RETIRED_PUBLIC_KEYS_JSON:-}
+      PROVISIONING_SECRET_HASH: ${PROVISIONING_SECRET_HASH:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS in .env}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:-}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:-}
+      WEB_PUSH_VAPID_SUBJECT: ${WEB_PUSH_VAPID_SUBJECT:-mailto:admin@kavach.invalid}
+      TILES_DIR: /app/data/tiles
+      TILES_REGIONS_FILE: /app/deploy/tiles/regions.json
+      GEOCODER_USER_AGENT: ${GEOCODER_USER_AGENT:-KAVACH-Safety-Backend/1.0}
+      VALHALLA_BASE_URL: ${VALHALLA_BASE_URL:-}
+      TRAFFIC_ROUTING_BASE_URL: ${TRAFFIC_ROUTING_BASE_URL:-}
+      TRAFFIC_ROUTING_API_KEY: ${TRAFFIC_ROUTING_API_KEY:-}
       LOCATION_RETENTION_HOURS: ${LOCATION_RETENTION_HOURS:-72}
+    volumes:
+      - ../../data/tiles:/app/data/tiles:ro
+      - ../tiles/regions.json:/app/deploy/tiles/regions.json:ro
     networks:
       - kavach_internal
       - kavach_edge
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -106,7 +147,8 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      KAVACH_DOMAIN: ${KAVACH_DOMAIN:-localhost}
+      KAVACH_DOMAIN: ${KAVACH_DOMAIN:?Set KAVACH_DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     volumes:
       - caddy_data:/data
       - caddy_config:/config

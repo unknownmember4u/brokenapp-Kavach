@@ -120,6 +120,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           .map((s) => s.trim())
           .filter(Boolean)
       : []);
+  if (allowedOrigins.includes("*")) {
+    throw new Error("Wildcard CORS origin '*' is forbidden when credentials are enabled");
+  }
+  if (
+    env.NODE_ENV === "production" &&
+    !options.jwtKeys &&
+    (!env.JWT_PRIVATE_KEY_PEM || !env.JWT_PUBLIC_KEY_PEM)
+  ) {
+    throw new Error(
+      "JWT_PRIVATE_KEY_PEM and JWT_PUBLIC_KEY_PEM are required when NODE_ENV=production"
+    );
+  }
 
   const app = Fastify({
     bodyLimit: bodyLimitBytes,
@@ -129,14 +141,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         paths: [
           "req.headers.authorization",
           "req.headers.cookie",
+          'req.headers["x-kavach-secret"]',
           "*.password",
           "*.refreshToken",
           "*.accessToken",
+          "*.token",
+          "*.secret",
           "*.provisioningSecret",
           "*.invitationCode",
           "*.manualCode",
+          "*.qrPayload",
           "*.recoveryCode",
           "*.approvalCode",
+          "*.p256dhKey",
+          "*.authKey",
+          "*.pushToken",
+          "*.recipient",
+          "*.address",
           "*.latitude",
           "*.longitude",
           "*.phoneNumber"
@@ -537,7 +558,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
   registerAuthRoutes(app, authService, authenticate, authRateLimitMax);
   registerUserRoutes(app, authService, authenticate);
-  registerDeviceRoutes(app, deviceService, authenticate);
+  registerDeviceRoutes(app, deviceService, authenticate, authRateLimitMax);
   registerContactRoutes(app, contactsService, authenticate, authRateLimitMax);
   registerDestinationRoutes(
     app,

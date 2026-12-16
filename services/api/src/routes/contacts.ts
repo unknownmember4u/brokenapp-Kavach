@@ -27,6 +27,12 @@ export function registerContactRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/contacts/invitations`,
     preHandler: [authenticate],
+    config: {
+      rateLimit: {
+        max: authRateLimitMax,
+        timeWindow: "1 minute"
+      }
+    },
     schema: {
       body: contactInvitationCreateSchema,
       response: {
@@ -70,6 +76,12 @@ export function registerContactRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/contacts/:id/confirm`,
     preHandler: [authenticate],
+    config: {
+      rateLimit: {
+        max: authRateLimitMax,
+        timeWindow: "1 minute"
+      }
+    },
     schema: {
       params: z.object({ id: uuidSchema }),
       body: contactConfirmSchema,

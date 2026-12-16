@@ -43,6 +43,13 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const envBase = process.env["EXPO_PUBLIC_API_BASE_URL"];
+    if (envBase && envBase.startsWith("https://")) {
+      const current = KavachCore.getSessionStatus();
+      if (!current.baseUrl) {
+        KavachCore.configureApiBaseUrl(envBase);
+      }
+    }
     const unsubscribe = KavachCore.subscribeToStateUpdates((next) => {
       setSnapshot(next);
     });
@@ -109,7 +116,7 @@ export function App() {
           onRefresh={refreshState}
           onBack={() => setRoute("home")}
         />
-      ) : route === "map_spike" ? (
+      ) : route === "map_spike" && typeof __DEV__ === "boolean" && __DEV__ ? (
         <MapFeasibilityScreen snapshot={snapshot} onBack={() => setRoute("home")} />
       ) : route === "sos" ? (
         <SosScreen

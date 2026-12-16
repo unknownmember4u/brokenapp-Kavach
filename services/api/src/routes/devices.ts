@@ -17,7 +17,8 @@ import { requireActor } from "./auth-guard.js";
 export function registerDeviceRoutes(
   app: FastifyInstance,
   deviceService: DeviceService,
-  authenticate: preHandlerHookHandler
+  authenticate: preHandlerHookHandler,
+  authRateLimitMax = 20
 ): void {
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
@@ -25,6 +26,12 @@ export function registerDeviceRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/devices/register`,
     preHandler: [authenticate],
+    config: {
+      rateLimit: {
+        max: authRateLimitMax,
+        timeWindow: "1 minute"
+      }
+    },
     schema: {
       body: deviceRegisterSchema,
       response: {
@@ -90,6 +97,12 @@ export function registerDeviceRoutes(
     method: "POST",
     url: `${API_BASE_PATH}/devices/replace`,
     preHandler: [authenticate],
+    config: {
+      rateLimit: {
+        max: authRateLimitMax,
+        timeWindow: "1 minute"
+      }
+    },
     schema: {
       body: deviceReplaceSchema,
       response: {

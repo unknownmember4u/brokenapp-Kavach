@@ -58,10 +58,37 @@ const ABI_SPLITS_BLOCK = `
     }
 `;
 
+const REMOVED_DANGEROUS_PERMISSIONS = [
+  "android.permission.CALL_PHONE",
+  "android.permission.CAMERA",
+  "android.permission.READ_CONTACTS",
+  "android.permission.READ_EXTERNAL_STORAGE",
+  "android.permission.READ_SMS",
+  "android.permission.RECORD_AUDIO",
+  "android.permission.SYSTEM_ALERT_WINDOW",
+  "android.permission.WRITE_EXTERNAL_STORAGE"
+];
+
 function withKavachAndroidConfig(config) {
   config = withAndroidManifest(config, (mod) => {
-    const app = mod.modResults.manifest.application?.[0];
+    const manifest = mod.modResults.manifest;
+    if (!manifest.$["xmlns:tools"]) {
+      manifest.$["xmlns:tools"] = "http://schemas.android.com/tools";
+    }
+    const existingPerms = manifest["uses-permission"] ?? [];
+    const filteredPerms = existingPerms.filter(
+      (item) => !REMOVED_DANGEROUS_PERMISSIONS.includes(item.$?.["android:name"])
+    );
+    for (const permName of REMOVED_DANGEROUS_PERMISSIONS) {
+      filteredPerms.push({
+        $: { "android:name": permName, "tools:node": "remove" }
+      });
+    }
+    manifest["uses-permission"] = filteredPerms;
+
+    const app = manifest.application?.[0];
     if (app && app.$) {
+      delete app.$["android:debuggable"];
       app.$["android:allowBackup"] = "false";
       app.$["android:usesCleartextTraffic"] = "false";
       app.$["android:networkSecurityConfig"] = "@xml/network_security_config";

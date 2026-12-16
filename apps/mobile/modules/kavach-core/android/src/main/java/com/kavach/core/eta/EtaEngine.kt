@@ -282,7 +282,7 @@ interface OnlineRouteClient {
 }
 
 /**
- * Calls KAVACH's own authenticated backend /api/v1/routing/* endpoint.
+ * Calls KAVACH's own authenticated backend /api/v1/routing/ endpoint.
  * Zero external routing provider API keys ever reside on the phone.
  */
 class HttpBackendOnlineRoutingProvider(

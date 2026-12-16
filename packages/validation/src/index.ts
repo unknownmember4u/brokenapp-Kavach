@@ -7,11 +7,39 @@ export const uuidV7Schema = z.string().refine(isValidUuidV7, {
 
 export const uuidSchema = z.uuid();
 
+function isSafeHttpsPushEndpoint(rawUrl: string): boolean {
+  const match = /^https:\/\/([^/?#\s]+)(?:[/?#]|$)/i.exec(rawUrl);
+  const authority = match?.[1];
+  if (!authority || authority.includes("@")) return false;
+  const host = authority
+    .replace(/^\[([^\]]+)\](?::\d+)?$/, "$1")
+    .replace(/:\d+$/, "")
+    .toLowerCase();
+  if (!host || host === "localhost" || host === "0.0.0.0" || host === "::1") return false;
+  if (host.endsWith(".local") || host.endsWith(".internal")) return false;
+  if (
+    host.startsWith("127.") ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    host.startsWith("169.254.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host) ||
+    /^f[cd][0-9a-f]{2}:/.test(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export const webPushEndpointSchema = z.url().max(4096).refine(isSafeHttpsPushEndpoint, {
+  message: "Web Push endpoint must be a public HTTPS URL"
+});
+
 export const webPushSubscriptionSchema = z.object({
-  endpoint: z.url().max(4096),
+  endpoint: webPushEndpointSchema,
   keys: z.object({ p256dh: z.string().min(20).max(256), auth: z.string().min(8).max(128) })
 });
-export const webPushSubscriptionDeleteSchema = z.object({ endpoint: z.url().max(4096) });
+export const webPushSubscriptionDeleteSchema = z.object({ endpoint: webPushEndpointSchema });
 export const webPushPublicKeySchema = z.object({ publicKey: z.string().nullable() });
 export const notificationEventCreateSchema = z.object({
   id: uuidSchema,

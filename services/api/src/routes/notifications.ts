@@ -135,19 +135,12 @@ export function registerNotificationRoutes(
     handler: async (request) => {
       const actor = requireActor(request);
       const subject = request.query.subjectUserId ?? actor.userId;
-      if (actor.role === "primary") {
-        if (subject !== actor.userId)
-          throw new AuthorizationError(
-            "Primary accounts may only read their own notification history"
-          );
-      } else {
-        await app.kavach.authGuard.requireCanView(
-          actor,
-          subject,
-          "emergencyAlerts",
-          "notification_history"
-        );
-      }
+      await app.kavach.authGuard.requireCanView(
+        actor,
+        subject,
+        "emergencyAlerts",
+        "notification_history"
+      );
       return { notifications: await delivery.list(subject, request.query.limit) };
     }
   });

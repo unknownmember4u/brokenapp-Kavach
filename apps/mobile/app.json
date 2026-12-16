@@ -2,7 +2,7 @@
   "expo": {
     "name": "KAVACH",
     "slug": "kavach",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
@@ -18,7 +18,6 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SEND_SMS",
         "android.permission.READ_PHONE_STATE",
-        "android.permission.CALL_PHONE",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.WAKE_LOCK",
         "android.permission.SCHEDULE_EXACT_ALARM",

@@ -113,6 +113,9 @@ export class DeviceService {
     actor: AuthenticatedActor,
     input: RegisterDeviceInput
   ): Promise<DeviceMetadataResult> {
+    if (input.platform === "android" && actor.role !== "primary") {
+      throw new AuthorizationError("Only primary accounts may register an Android tracking device");
+    }
     if (input.platform === "android") {
       const existingActive = await this.repository.findActiveByUserAndPlatform(
         actor.userId,
@@ -265,6 +268,9 @@ export class DeviceService {
     tokens: AuthTokenPairResult;
     replacedDeviceId: string | null;
   }> {
+    if (input.platform === "android" && actor.role !== "primary") {
+      throw new AuthorizationError("Only primary accounts may replace an Android tracking device");
+    }
     if (!input.recoveryCode && !input.approvalCode) {
       throw new ValidationDomainError("Device replacement requires a recoveryCode or approvalCode");
     }

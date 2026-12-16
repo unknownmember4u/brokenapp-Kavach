@@ -167,8 +167,7 @@ export function HomeDashboardScreen({
               {fix.isMock ? " · MOCK LOCATION DETECTED" : ""}
             </Text>
             <Text style={styles.meta}>
-              Provider: {fix.provider} · Seq #{fix.clientSeq} · Synced: {String(fix.synced)} (Phase
-              1 local-only)
+              Provider: {fix.provider} · Seq #{fix.clientSeq} · Synced: {String(fix.synced)}
             </Text>
           </>
         ) : (
@@ -215,9 +214,11 @@ export function HomeDashboardScreen({
       </View>
 
       <View style={styles.navRow}>
-        <Pressable style={styles.navBtn} onPress={onOpenMapSpike}>
-          <Text style={styles.navBtnText}>Map Spike</Text>
-        </Pressable>
+        {typeof __DEV__ === "boolean" && __DEV__ ? (
+          <Pressable style={styles.navBtn} onPress={onOpenMapSpike}>
+            <Text style={styles.navBtnText}>Map Spike</Text>
+          </Pressable>
+        ) : null}
         <Pressable style={styles.navBtn} onPress={onRevisitOnboarding}>
           <Text style={styles.navBtnText}>Permissions</Text>
         </Pressable>
